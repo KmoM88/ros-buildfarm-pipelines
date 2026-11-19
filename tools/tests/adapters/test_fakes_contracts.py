@@ -6,7 +6,14 @@ import pytest
 
 from buildfarm_tools import adapters as adp
 from buildfarm_tools import core
-from tests.fakes import FakeClock, FakeJenkinsAdapter
+from tests.fakes import (
+    FakeArtifactStore,
+    FakeClock,
+    FakeDockerAdapter,
+    FakeJenkinsAdapter,
+    FakeRepreproAdapter,
+    FakeSecretsProvisioner,
+)
 
 
 def test_fake_clock_advances_deadline_and_sleep_hooks_without_real_sleep(
@@ -66,3 +73,57 @@ def test_fake_jenkins_adapter_satisfies_protocol_and_mutation_contracts() -> Non
     jenkins.delete_job("pkg")
     with pytest.raises(core.SafetyViolationError):
         FakeJenkinsAdapter(allow_mutation=False).quiet_down()
+
+
+def test_docker_reprepro_artifact_store_and_secrets_fakes_and_event_ordering() -> None:
+    events: list[str] = []
+    red = adp.RedactingFilter()
+    ctx = core.DeadlineContext.from_timeout(30.0, clock=FakeClock(50.0, events=events))
+    jenkins = FakeJenkinsAdapter(
+        builds=(core.BuildRecord("Lbin_uR64__rcl", 1, "SUCCESS", 12.5),), events=events
+    )
+    docker = FakeDockerAdapter(anonymous_volumes=3, free_disk_bytes=80 * 1024**3, events=events)
+    reprepro = FakeRepreproAdapter(
+        packages={"building": ("ros-lyrical-rcl", "python3-colcon-core")},
+        incoming_entries=("/var/repos/ubuntu/building/queue/resolute/j1",),
+        events=events,
+    )
+    store, secrets = (
+        FakeArtifactStore(redactor=red, events=events),
+        FakeSecretsProvisioner(redactor=red, events=events),
+    )
+    assert isinstance(docker, adp.DockerPort) and isinstance(reprepro, adp.RepreproPort)
+    assert isinstance(store, adp.ArtifactStorePort) and isinstance(secrets, adp.SecretsPort)
+
+    prov = secrets.provision(ctx)
+    store.write_json("prod.json", {"secret": prov.admin_password})
+    assert store.read_json("prod.json") == {"secret": "[REDACTED]"}
+    store.append_jsonl("builds.jsonl", jenkins.get_build_record("Lbin_uR64__rcl", 1))
+    jenkins.delete_build("Lbin_uR64__rcl", 1)
+    assert events.index("artifact_store.append_jsonl:builds.jsonl") < events.index(
+        "jenkins.delete_build:Lbin_uR64__rcl#1"
+    )
+    store.write_csv("waves.csv", (core.WaveSummary("W1", core.DockerMode.BASELINE, 13, 13, 100.0),))
+    store.write_markdown("report.md", f"tok={prov.admin_password}\n")
+    assert len(store.read_jsonl("builds.jsonl")) == 1 and "[REDACTED]" in store.files["report.md"]
+
+    assert docker.exec_command(ctx, "rosbf-repo", ["true"]).returncode == 0
+    docker.prune_agent_docker(ctx, mode="warm-preserve")
+    assert (
+        docker.count_agent_anonymous_volumes(ctx) == 0
+        and docker.get_free_disk_bytes(ctx, "rosbf-repo") == 80 * 1024**3
+    )
+    docker.garbage_collect_registry(ctx, delete_tags=("registry:5000/a:b",))
+    docker.restart_jenkins_service(ctx)
+    assert docker.sigkill_jenkins_jvm(ctx) == 4242
+    docker.start_jenkins_service(ctx)
+
+    assert reprepro.prune_incoming_queue(ctx) == ["/var/repos/ubuntu/building/queue/resolute/j1"]
+    reprepro.remove_matched(ctx, "ros-lyrical-*")
+    reprepro.delete_unreferenced_and_clear_vanished(ctx)
+    reprepro.verify_integrity(ctx)
+    assert reprepro.list_packages(ctx, "building") == ["python3-colcon-core"]
+    reprepro.remove_source(ctx, "building", "python3-colcon-core")
+    reprepro.integrity_ok = False
+    with pytest.raises(core.StorageIntegrityError):
+        reprepro.verify_integrity(ctx)

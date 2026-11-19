@@ -1,12 +1,22 @@
 """Reusable in-memory Protocol test doubles for buildfarm_tools orchestration tests."""
 
+import csv
+import fnmatch
+import io
+import json
+import subprocess
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, ClassVar
 
 from buildfarm_tools import adapters as adp
 from buildfarm_tools import core
+from buildfarm_tools.adapters.artifact_store import FieldNames, Redactor, StrPath, _to_serializable
+from buildfarm_tools.adapters.docker_adapter import CmdProc, StrEnv
+
+type Ctx = core.DeadlineContext
 
 
 @dataclass
@@ -204,4 +214,254 @@ class FakeJenkinsAdapter(_RecordedFake):
             enabled=cur.enabled if cur else True,
             queued=bool(cur and cur.queued),
             running=bool(cur and cur.running),
+        )
+
+
+@dataclass
+class FakeDockerAdapter(_RecordedFake):
+    _prefix: ClassVar[str] = "docker"
+    free_disk_bytes: int | Mapping[str, int] = 100 * 1024**3
+    anonymous_volumes: int = 0
+    jenkins_jvm_pid: int = 4242
+    jenkins_running: bool = True
+    exec_handler: Callable[..., CmdProc] | None = None
+    on_chaos: Callable[[str], None] | None = None
+
+    def exec_command(
+        self,
+        ctx: Ctx,
+        container: str,
+        cmd: Sequence[str],
+        *,
+        user: str | None = None,
+        env: StrEnv = None,
+        input_text: str | None = None,
+        check: bool = True,
+    ) -> CmdProc:
+        ctx.check()
+        argv = list(cmd)
+        self._rec(
+            "exec_command", container, argv, user, env, input_text, tag=f"{container}:{argv[0]}"
+        )
+        proc = (
+            self.exec_handler(container, argv, user=user, env=env, input_text=input_text)
+            if self.exec_handler
+            else subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        )
+        if check and proc.returncode != 0:
+            raise core.CommandExecutionError(argv, proc.returncode, proc.stderr, proc.stdout)
+        return proc
+
+    def prune_agent_docker(self, ctx: Ctx, mode: str = "warm-preserve") -> None:
+        if mode not in {"warm-preserve", "cold-reset"}:
+            raise ValueError(f"Unsupported prune mode: {mode!r}")
+        ctx.check()
+        self.anonymous_volumes = 0
+        self._rec("prune_agent_docker", mode, tag=mode)
+
+    def garbage_collect_registry(self, ctx: Ctx, delete_tags: Sequence[str] = ()) -> None:
+        ctx.check()
+        self._rec("garbage_collect_registry", tuple(delete_tags))
+
+    def restart_jenkins_service(self, ctx: Ctx) -> None:
+        ctx.check()
+        self.jenkins_running = True
+        self._rec("restart_jenkins_service")
+        if self.on_chaos:
+            self.on_chaos("restart")
+
+    def sigkill_jenkins_jvm(self, ctx: Ctx) -> int:
+        ctx.check()
+        self._rec("sigkill_jenkins_jvm")
+        if not self.jenkins_running:
+            raise core.CommandExecutionError(["pgrep", "-f", "jenkins.war"], 1, "No jenkins JVM")
+        self.jenkins_running = False
+        if self.on_chaos:
+            self.on_chaos("sigkill")
+        return self.jenkins_jvm_pid
+
+    def start_jenkins_service(self, ctx: Ctx) -> None:
+        ctx.check()
+        self.jenkins_running = True
+        self._rec("start_jenkins_service")
+        if self.on_chaos:
+            self.on_chaos("start")
+
+    def get_free_disk_bytes(self, ctx: Ctx, container: str, path: str = "/") -> int:
+        ctx.check()
+        self._rec("get_free_disk_bytes", container, path, tag=f"{container}:{path}")
+        if isinstance(self.free_disk_bytes, Mapping):
+            return self.free_disk_bytes.get(container, 100 * 1024**3)
+        return int(self.free_disk_bytes)
+
+    def count_agent_anonymous_volumes(self, ctx: Ctx) -> int:
+        ctx.check()
+        self._rec("count_agent_anonymous_volumes")
+        return self.anonymous_volumes
+
+
+@dataclass
+class FakeRepreproAdapter(_RecordedFake):
+    _prefix: ClassVar[str] = "reprepro"
+    packages: Mapping[str, Iterable[str]] = field(default_factory=dict)
+    incoming_entries: Sequence[str] = ()
+    integrity_ok: bool = True
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.packages = {s: set(self.packages.get(s, ())) for s in adp.SUITE_REPOS}
+        self.incoming_entries = list(self.incoming_entries)
+
+    def remove_source(
+        self, ctx: Ctx, suite_repo: str, source_package: str, codename: str = adp.DEFAULT_CODENAME
+    ) -> None:
+        core.SafetyPolicy.validate_reprepro_operation(source_package)
+        ctx.check()
+        self.packages[suite_repo].discard(source_package)
+        self._rec(
+            "remove_source",
+            suite_repo,
+            source_package,
+            codename,
+            tag=f"{suite_repo}:{source_package}",
+        )
+
+    def remove_matched(
+        self,
+        ctx: Ctx,
+        pattern: str = "ros-lyrical-*",
+        *,
+        codename: str = adp.DEFAULT_CODENAME,
+        suite_repos: Sequence[str] = adp.SUITE_REPOS,
+    ) -> None:
+        core.SafetyPolicy.validate_reprepro_operation(pattern)
+        ctx.check()
+        for s in suite_repos:
+            self.packages[s] = {p for p in self.packages[s] if not fnmatch.fnmatchcase(p, pattern)}
+        self._rec("remove_matched", pattern, codename, tuple(suite_repos), tag=pattern)
+
+    def delete_unreferenced_and_clear_vanished(
+        self, ctx: Ctx, *, suite_repos: Sequence[str] = adp.SUITE_REPOS
+    ) -> None:
+        ctx.check()
+        self._rec("delete_unreferenced_and_clear_vanished", tuple(suite_repos))
+
+    def verify_integrity(self, ctx: Ctx, *, suite_repos: Sequence[str] = adp.SUITE_REPOS) -> None:
+        ctx.check()
+        self._rec("verify_integrity", tuple(suite_repos))
+        if not self.integrity_ok:
+            raise core.StorageIntegrityError("reprepro integrity check failed")
+
+    def list_packages(
+        self,
+        ctx: Ctx,
+        suite_repo: str,
+        codename: str = adp.DEFAULT_CODENAME,
+        *,
+        architecture: str | None = None,
+    ) -> list[str]:
+        ctx.check()
+        self._rec(
+            "list_packages", suite_repo, codename, architecture, tag=f"{suite_repo}:{codename}"
+        )
+        return sorted(self.packages[suite_repo])
+
+    def prune_incoming_queue(
+        self, ctx: Ctx, max_age_minutes: int = 60, *, queue_dir: str = adp.INCOMING_QUEUE_DIR
+    ) -> list[str]:
+        core.SafetyPolicy.validate_reprepro_operation(queue_dir)
+        ctx.check()
+        pruned, self.incoming_entries = list(self.incoming_entries), []
+        self._rec("prune_incoming_queue", max_age_minutes, queue_dir)
+        return pruned
+
+
+@dataclass
+class FakeArtifactStore(_RecordedFake):
+    _prefix: ClassVar[str] = "artifact_store"
+    base_dir: StrPath = "/virtual/artifacts"
+    redactor: Redactor = None
+    files: dict[str, str] = field(default_factory=dict, init=False)
+
+    def _put(self, key: str, content: str, redactor: Redactor) -> Path:
+        active = redactor if redactor is not None else self.redactor
+        self.files[key] = active.scrub(content) if active is not None else content
+        return Path(self.base_dir) / key
+
+    def write_json(self, path: StrPath, payload: Any, *, redactor: Redactor = None) -> Path:
+        key = Path(path).as_posix()
+        self._rec("write_json", key, tag=key)
+        return self._put(
+            key, f"{json.dumps(_to_serializable(payload), indent=2, sort_keys=True)}\n", redactor
+        )
+
+    def read_json(self, path: StrPath) -> dict[str, Any] | None:
+        key = Path(path).as_posix()
+        self._rec("read_json", key, tag=key)
+        return json.loads(raw) if (raw := self.files.get(key)) is not None else None
+
+    def append_jsonl(self, path: StrPath, record: Any, *, redactor: Redactor = None) -> Path:
+        key = Path(path).as_posix()
+        self._rec("append_jsonl", key, tag=key)
+        cur = self.files.get(key, "")
+        return self._put(
+            key, f"{cur}{json.dumps(_to_serializable(record), sort_keys=True)}\n", redactor
+        )
+
+    def read_jsonl(self, path: StrPath) -> list[dict[str, Any]]:
+        key = Path(path).as_posix()
+        self._rec("read_jsonl", key, tag=key)
+        return [
+            json.loads(s) for line in self.files.get(key, "").splitlines() if (s := line.strip())
+        ]
+
+    def write_csv(
+        self,
+        path: StrPath,
+        rows: Sequence[Any],
+        *,
+        fieldnames: FieldNames = None,
+        redactor: Redactor = None,
+    ) -> Path:
+        key = Path(path).as_posix()
+        self._rec("write_csv", key, tag=key)
+        drows = [_to_serializable(r) for r in rows]
+        cols = list(fieldnames if fieldnames is not None else (drows[0] if drows else ()))
+        buf = io.StringIO()
+        if cols:
+            w = csv.DictWriter(buf, fieldnames=cols, lineterminator="\n")
+            w.writeheader()
+            w.writerows(drows)
+        return self._put(key, buf.getvalue(), redactor)
+
+    def write_markdown(self, path: StrPath, content: str, *, redactor: Redactor = None) -> Path:
+        key = Path(path).as_posix()
+        self._rec("write_markdown", key, tag=key)
+        return self._put(key, content, redactor)
+
+
+@dataclass
+class FakeSecretsProvisioner(_RecordedFake):
+    _prefix: ClassVar[str] = "secrets"
+    secrets_dir: StrPath = "/virtual/secrets"
+    admin_username: str = "admin"
+    admin_password: str = "fake-admin-secret-token"
+    redactor: adp.RedactingFilter | None = None
+
+    def provision(
+        self, ctx: Ctx, *, jenkins_url: str = "http://jenkins:8080", force: bool = False
+    ) -> adp.ProvisionedSecrets:
+        ctx.check()
+        self._rec("provision", jenkins_url, force, tag=jenkins_url)
+        if self.redactor is not None:
+            self.redactor.register_secret(self.admin_password)
+        base = Path(self.secrets_dir)
+        gpg = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nFAKE\n-----END PGP PUBLIC KEY BLOCK-----\n"
+        return adp.ProvisionedSecrets(
+            self.admin_username,
+            self.admin_password,
+            gpg,
+            "A" * 40,
+            base / "data_bags",
+            base / "jenkins.ini",
         )
