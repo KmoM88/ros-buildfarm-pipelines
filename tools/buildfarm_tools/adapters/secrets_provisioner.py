@@ -10,7 +10,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Protocol
+from typing import Any, Final, Protocol, runtime_checkable
 
 from buildfarm_tools.adapters.artifact_store import _atomic_write_text
 from buildfarm_tools.adapters.logging_redactor import GLOBAL_REDACTOR, RedactingFilter
@@ -40,6 +40,7 @@ class ProvisionedSecrets:
     jenkins_ini_path: Path
 
 
+@runtime_checkable
 class SecretsPort(Protocol):
     def provision(
         self, ctx: DeadlineContext, *, jenkins_url: str = "http://jenkins:8080", force: bool = False
