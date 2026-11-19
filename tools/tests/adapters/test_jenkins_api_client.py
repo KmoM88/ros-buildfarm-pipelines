@@ -37,6 +37,7 @@ def _make_env(base: str, *, allow_mutation: bool = False) -> tuple[adp.JenkinsAp
         "/job/fs/9/consoleText": _resp(fs_log),
         "/job/wf/4/api/python": _jr(_class=wf_cls, result="SUCCESS", duration=5000),
         "/job/wf/4/consoleText": _resp("Running on agent\n"),
+        "/job/wf/4/timestamps": _resp("", 404),
         "/job/wf/4/wfapi/describe": _jr(stages=[{"name": "Compile", "durationMillis": 4200}]),
         "/job/fs/buildWithParameters": _resp("q", 201, location=f"{base}/queue/item/42/"),
         "/queue/item/42/api/python": _jr(id=42),

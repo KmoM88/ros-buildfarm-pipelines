@@ -35,6 +35,8 @@ def test_artifact_store_json_jsonl_csv_markdown_and_zero_tempfiles(tmp_path: Pat
     csv_lines = store.write_csv("metrics/waves.csv", waves).read_text(encoding="utf-8").splitlines()
     assert csv_lines[0].startswith("label,docker_mode") and len(csv_lines) == 3
 
-    md = store.write_markdown("reports/r.md", "password=mySec99 top-secret-token-777\n").read_text()
+    md_path = store.write_markdown("reports/r.md", "password=mySec99 top-secret-token-777\n")
+    md = md_path.read_text()
+    assert (md_path.stat().st_mode & 0o777) == 0o644
     assert "mySec99" not in md and "top-secret-token-777" not in md and "password=[REDACTED]" in md
     assert [p for p in tmp_path.rglob("*") if p.name.startswith(".")] == []

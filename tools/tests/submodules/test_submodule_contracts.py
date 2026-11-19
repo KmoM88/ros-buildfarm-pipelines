@@ -27,6 +27,8 @@ MODIFIED_RUBY_FILES = (
     "attributes/default.rb",
     "attributes/agent.rb",
     "recipes/agent.rb",
+    "recipes/repo.rb",
+    "recipes/security-patches.rb",
 )
 
 

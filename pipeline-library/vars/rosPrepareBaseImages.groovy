@@ -109,6 +109,7 @@ private String renderDockerfileCmd(String ctxDir, String parentImage, String osN
     'ARG BUILDFARM_UID=1000',
     'VOLUME ["/var/cache/apt/archives"]',
     'ENV DEBIAN_FRONTEND=noninteractive LANG=en_US.UTF-8 TZ=UTC',
+    'RUN find /etc/apt -type f \\( -name \'*.list\' -o -name \'*.sources\' \\) -exec sed -i -e \'s|http://archive.ubuntu.com/ubuntu|http://us-central1.gce.archive.ubuntu.com/ubuntu|g\' -e \'s|http://security.ubuntu.com/ubuntu|http://us-central1.gce.archive.ubuntu.com/ubuntu|g\' {} + && printf \'Acquire::ForceIPv4 "true";\\nAcquire::Retries "3";\\nAcquire::http::Timeout "15";\\n\' > /etc/apt/apt.conf.d/99rosbf-fast-mirror',
     'RUN for i in 1 2 3; do apt-get update && apt-get install -q -y locales tzdata ca-certificates gnupg python3 && apt-get clean && break || if [ $i -lt 3 ]; then sleep 5; else false; fi; done' +
       multiverseCmd +
       ' && echo "en_US.UTF-8 UTF-8" >> /etc/locale.gen && locale-gen en_US.UTF-8' +
