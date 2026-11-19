@@ -1,0 +1,91 @@
+name: ros-buildfarm-pipelines
+
+services:
+  jenkins:
+    build: { context: ., dockerfile: Dockerfiles/systemd-cinc.Dockerfile }
+    image: rosbf-systemd-cinc:local
+    container_name: rosbf-jenkins
+    hostname: jenkins
+    privileged: true
+    cgroup: host
+    tmpfs: [/run, /run/lock, /tmp]
+    mem_limit: 6g
+    volumes:
+      - jenkins_home:/var/lib/jenkins
+      - jenkins_logs:/var/log/jenkins
+      - jenkins_docker:/var/lib/docker
+      - ../submodules/cookbook-ros-buildfarm:/etc/cinc/cookbooks/ros_buildfarm:ro
+      - ./cinc:/etc/cinc/local:ro
+      - ../artifacts/secrets/data_bags:/etc/cinc/data_bags:ro
+    networks: [buildfarm_net]
+  agent-amd64:
+    build: { context: ., dockerfile: Dockerfiles/systemd-cinc.Dockerfile }
+    image: rosbf-systemd-cinc:local
+    container_name: rosbf-agent-amd64
+    hostname: agent-amd64
+    privileged: true
+    cgroup: host
+    tmpfs: [/run, /run/lock, /tmp]
+    mem_limit: 12g
+    volumes:
+      - agent_workspace:/home/jenkins-agent
+      - agent_docker:/var/lib/docker
+      - agent_ccache:/home/jenkins-agent/.ccache
+      - ../submodules/cookbook-ros-buildfarm:/etc/cinc/cookbooks/ros_buildfarm:ro
+      - ./cinc:/etc/cinc/local:ro
+      - ../artifacts/secrets/data_bags:/etc/cinc/data_bags:ro
+    networks: [buildfarm_net]
+  repo:
+    build: { context: ., dockerfile: Dockerfiles/systemd-cinc.Dockerfile }
+    image: rosbf-systemd-cinc:local
+    container_name: rosbf-repo
+    hostname: repo
+    privileged: true
+    cgroup: host
+    tmpfs: [/run, /run/lock, /tmp]
+    mem_limit: 3g
+    volumes:
+      - repo_data:/var/repos
+      - repo_agent:/home/jenkins-agent
+      - repo_docker:/var/lib/docker
+      - ../submodules/cookbook-ros-buildfarm:/etc/cinc/cookbooks/ros_buildfarm:ro
+      - ./cinc:/etc/cinc/local:ro
+      - ../artifacts/secrets/data_bags:/etc/cinc/data_bags:ro
+    networks: [buildfarm_net]
+  registry:
+    image: registry:2
+    container_name: rosbf-registry
+    hostname: registry
+    mem_limit: 1g
+    environment: { REGISTRY_STORAGE_DELETE_ENABLED: "true" }
+    volumes: [registry_data:/var/lib/registry]
+    networks: [buildfarm_net]
+  tools:
+    build: { context: .., dockerfile: docker/Dockerfiles/tools.Dockerfile }
+    image: rosbf-tools:local
+    container_name: rosbf-tools
+    hostname: tools
+    mem_limit: 2g
+    command: ["sleep", "infinity"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ..:/workspace
+      - tools_home:/root
+    networks: [buildfarm_net]
+
+networks:
+  buildfarm_net:
+    driver: bridge
+
+volumes:
+  jenkins_home:
+  jenkins_logs:
+  jenkins_docker:
+  agent_workspace:
+  agent_docker:
+  agent_ccache:
+  repo_data:
+  repo_agent:
+  repo_docker:
+  registry_data:
+  tools_home:
