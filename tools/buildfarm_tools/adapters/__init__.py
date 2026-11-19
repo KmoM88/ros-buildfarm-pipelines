@@ -5,6 +5,7 @@ from buildfarm_tools.adapters.dotenv_loader import DEFAULT_WORKSPACE_ENV, load_e
 from buildfarm_tools.adapters.jenkins_adapter import (
     MUTATING_JENKINS_PATH_SEGMENTS,
     GuardedJenkinsRequester,
+    JenkinsApiAdapter,
     JenkinsPort,
     JobState,
     QueueItemInfo,

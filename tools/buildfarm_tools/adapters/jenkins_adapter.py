@@ -1,14 +1,27 @@
-"""Triple-guarded jenkinsapi requester and Jenkins port definitions."""
+"""Triple-guarded jenkinsapi requester, Jenkins port, and JenkinsApiAdapter."""
 
-from collections.abc import Callable, Mapping
+import xml.etree.ElementTree as ET
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 from urllib.parse import unquote, urlparse
 
+from jenkinsapi.build import Build
+from jenkinsapi.custom_exceptions import JenkinsAPIException
+from jenkinsapi.jenkins import Jenkins
+from jenkinsapi.job import Job
 from jenkinsapi.utils.crumb_requester import CrumbRequester
 
-from buildfarm_tools.core.errors import JenkinsEndpointBlockedError, SafetyViolationError
-from buildfarm_tools.core.models import BuildRecord
+from buildfarm_tools.adapters.logging_redactor import GLOBAL_REDACTOR, RedactingFilter
+from buildfarm_tools.core.errors import (
+    DeadlineExceededError,
+    JenkinsEndpointBlockedError,
+    JenkinsOperationError,
+    SafetyViolationError,
+)
+from buildfarm_tools.core.log_parser import extract_package_version, parse_console_sections
+from buildfarm_tools.core.models import BuildRecord, SectionTiming
 from buildfarm_tools.core.safety_policy import SafetyPolicy
 
 _READONLY_HTTP_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})
@@ -143,3 +156,204 @@ class GuardedJenkinsRequester(CrumbRequester):
         if not self._allow_mutation:
             _validate_readonly_url(url)
         return super().get_and_confirm_status(url, *args, **kwargs)
+
+
+class JenkinsApiAdapter:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        username: str | None = None,
+        password: str | None = None,
+        allow_mutation: bool = False,
+        timeout: float = 30,
+        ssl_verify: bool = True,
+        requester: GuardedJenkinsRequester | None = None,
+        redactor: RedactingFilter | None = GLOBAL_REDACTOR,
+    ) -> None:
+        SafetyPolicy.validate_jenkins_url(base_url, allow_mutation=allow_mutation)
+        user, pw = username or "", password or ""
+        if bool(user) != bool(pw):
+            raise ValueError("Both username and password must be provided or both omitted")
+        if pw and redactor is not None:
+            redactor.register_secret(pw)
+        if requester is not None and requester.allow_mutation != allow_mutation:
+            raise SafetyViolationError("Requester allow_mutation mismatch with JenkinsApiAdapter")
+        clean_url = base_url.rstrip("/")
+        self.base_url, self.allow_mutation = clean_url, allow_mutation
+        self.requester = requester or GuardedJenkinsRequester(
+            clean_url,
+            username=user,
+            password=pw,
+            allow_mutation=allow_mutation,
+            ssl_verify=ssl_verify,
+            timeout=timeout,
+        )
+        self._jenkins = Jenkins(
+            clean_url,
+            username=user,
+            password=pw,
+            requester=self.requester,
+            lazy=True,
+            ssl_verify=ssl_verify,
+            timeout=int(timeout),
+            use_crumb=allow_mutation,
+        )
+
+    def _require_mutation(self, op: str = "mutation") -> None:
+        if not self.allow_mutation:
+            raise SafetyViolationError(f"Mutations disabled on {self.base_url!r}: {op}")
+
+    @contextmanager
+    def _guard(self, mutating_op: str | None = None) -> Iterator[None]:
+        if mutating_op is not None:
+            self._require_mutation(mutating_op)
+            self._jenkins.jobs._data = []
+        try:
+            yield
+        except (SafetyViolationError, DeadlineExceededError, JenkinsOperationError):
+            raise
+        except (JenkinsAPIException, OSError, RuntimeError, ET.ParseError) as exc:
+            code = getattr(getattr(exc, "response", None), "status_code", None)
+            if code == 503 or "status=503" in str(exc):
+                raise JenkinsEndpointBlockedError(f"Jenkins endpoint blocked (503): {exc}") from exc
+            raise JenkinsOperationError(f"Jenkins operation failed: {exc}") from exc
+
+    def _job_url(self, job_name: str) -> str:
+        if not job_name or not job_name.strip():
+            raise ValueError("job_name must be non-empty")
+        return str(self._jenkins.jobs._build_job_url(job_name))
+
+    def list_job_names(self) -> list[str]:
+        with self._guard():
+            return [str(j["name"]) for j in self._jenkins.poll().get("jobs", [])]
+
+    def get_job_state(self, job_name: str) -> JobState:
+        tree = "name,color,buildable,disabled,inQueue,lastBuild[number,building]"
+        with self._guard():
+            data = self._jenkins.get_data(f"{self._job_url(job_name)}/api/python", tree=tree)
+        color, raw_dis = str(data.get("color") or ""), data.get("disabled")
+        enabled = not raw_dis if isinstance(raw_dis, bool) else bool(data.get("buildable", True))
+        lb = data.get("lastBuild") if isinstance(data.get("lastBuild"), Mapping) else None
+        last_num = int(lb["number"]) if lb and "number" in lb else None
+        running = bool((lb and lb.get("building")) or color.endswith("_anime"))
+        return JobState(
+            job_name=job_name,
+            enabled=enabled and not color.startswith("disabled"),
+            queued=bool(data.get("inQueue", False)),
+            running=running,
+            last_build_number=last_num,
+        )
+
+    def get_recent_build_numbers(self, job_name: str, limit: int | None = 10) -> list[int]:
+        if limit is not None and limit < 0:
+            raise ValueError(f"limit must be >= 0, got {limit}")
+        if limit == 0:
+            return []
+        tree = "builds[number]" if limit and limit <= 100 else "allBuilds[number],builds[number]"
+        with self._guard():
+            data = self._jenkins.get_data(f"{self._job_url(job_name)}/api/python", tree=tree)
+        raw = data.get("allBuilds") or data.get("builds") or []
+        nums = sorted((int(b["number"]) for b in raw if isinstance(b, Mapping)), reverse=True)
+        return nums[:limit] if limit is not None else nums
+
+    def get_build_record(self, job_name: str, build_number: int) -> BuildRecord:
+        if build_number < 1:
+            raise ValueError(f"build_number must be >= 1, got {build_number}")
+        job_url = self._job_url(job_name)
+        stub = Job.__new__(Job)
+        stub.name, stub.url, stub.baseurl, stub.jenkins = job_name, job_url, job_url, self._jenkins
+        with self._guard():
+            build = Build(f"{job_url}/{build_number}", build_number, job=stub, depth=0)
+            console = self.requester.get_and_confirm_status(f"{build.baseurl}/consoleText").text
+            sections = parse_console_sections(console)
+            if "WorkflowRun" in str(build._data.get("_class", "")) and not sections:
+                wf = self.requester.get_and_confirm_status(
+                    f"{build.baseurl}/wfapi/describe", valid=[200, 404]
+                )
+                stages = wf.json().get("stages", []) if wf.status_code == 200 else []
+                sections = tuple(
+                    SectionTiming(
+                        str(st["name"]), max(0.0, float(st.get("durationMillis", 0)) / 1000.0)
+                    )
+                    for st in stages
+                    if isinstance(st, Mapping) and st.get("name")
+                )
+        raw_status, ts_ms = build.get_status(), build._data.get("timestamp")
+        status = (
+            str(raw_status)
+            if raw_status
+            else ("RUNNING" if build._data.get("building") else "UNKNOWN")
+        )
+        started = float(ts_ms) / 1000.0 if isinstance(ts_ms, (int, float)) and ts_ms > 0 else 0.0
+        return BuildRecord(
+            job_name=job_name,
+            build_number=build_number,
+            status=status,
+            duration_seconds=max(0.0, build.get_duration().total_seconds()),
+            started_at_epoch=started,
+            package_version=extract_package_version(console),
+            sections=sections,
+        )
+
+    def get_queue_items(self) -> list[QueueItemInfo]:
+        with self._guard():
+            raw_items = self._jenkins.get_queue()._data.get("items", [])
+        items: list[QueueItemInfo] = []
+        for item in raw_items:
+            if isinstance(item, Mapping) and "id" in item:
+                items.append(
+                    QueueItemInfo(
+                        queue_id=int(item["id"]),
+                        job_name=str(item.get("task", {}).get("name", "")),
+                        why=item.get("why"),
+                        blocked=bool(item.get("blocked", False)),
+                        buildable=bool(item.get("buildable", False)),
+                        stuck=bool(item.get("stuck", False)),
+                    )
+                )
+        return items
+
+    def is_quieting_down(self) -> bool:
+        with self._guard():
+            return bool(self._jenkins.is_quieting_down)
+
+    def quiet_down(self) -> None:
+        with self._guard("quiet_down"):
+            self._jenkins.quiet_down()
+
+    def cancel_quiet_down(self) -> None:
+        with self._guard("cancel_quiet_down"):
+            self._jenkins.cancel_quiet_down()
+
+    def invoke_job(self, job_name: str, params: Mapping[str, Any] | None = None) -> int | None:
+        with self._guard("invoke_job"):
+            job = self._jenkins.get_job(job_name)
+            job._data.setdefault("actions", [])
+            job._data.setdefault("property", [])
+            data = getattr(job.invoke(build_params=dict(params) if params else None), "_data", None)
+            return int(data["id"]) if isinstance(data, Mapping) and "id" in data else None
+
+    def delete_build(self, job_name: str, build_number: int) -> None:
+        with self._guard("delete_build"):
+            self._jenkins.get_job(job_name).delete_build(build_number)
+
+    def delete_job(self, job_name: str) -> None:
+        with self._guard("delete_job"):
+            if not self._jenkins.has_job(job_name):
+                raise JenkinsOperationError(f"Unknown Jenkins job: {job_name}")
+            self._jenkins.delete_job(job_name)
+
+    def create_or_update_job(self, job_name: str, config_xml: str) -> None:
+        with self._guard("create_or_update_job"):
+            root_tag = ET.fromstring(config_xml).tag
+            if self._jenkins.has_job(job_name):
+                job = self._jenkins.get_job(job_name)
+                if ET.fromstring(job.get_config()).tag == root_tag:
+                    resp = job.update_config(config_xml, full_response=True)
+                    if (code := getattr(resp, "status_code", 200)) not in (200, 201):
+                        raise JenkinsOperationError(f"Failed updating {job_name}: HTTP {code}")
+                    return
+                self._jenkins.delete_job(job_name)
+                self._jenkins.jobs._data = []
+            self._jenkins.create_job(job_name, config_xml)
