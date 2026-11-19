@@ -1,0 +1,69 @@
+import org.ros.buildfarm.DockerCommandBuilder
+
+def call(Map cfg = [:]) {
+  DockerCommandBuilder.validateDockerMode((cfg.dockerMode ?: 'baseline') as String)
+  String debianPkgName = (cfg.debianPkgName ?: cfg.debianPackageName ?: '') as String
+  if (!cfg.pkgName || !debianPkgName || !cfg.osCodeName || !cfg.importPackageJobName || !cfg.credentialId) {
+    throw new IllegalArgumentException(
+      'rosReleaseSourceDeb requires pkgName, debianPkgName, osCodeName, importPackageJobName, and credentialId'
+    )
+  }
+  boolean skipCleanup = (params?.skip_cleanup == true) || (params?.skip_cleanup?.toString() == 'true')
+  String nodeLabel = (cfg.nodeLabel ?: 'buildagent') as String
+  int timeoutMinutes = (cfg.timeoutMinutes ?: 90) as int
+  String remoteSubdir = ''
+
+  timeout(time: timeoutMinutes, unit: 'MINUTES') {
+    node(nodeLabel) {
+      try {
+        remoteSubdir = "${cfg.osCodeName}/${env.JOB_NAME}__${env.BUILD_NUMBER}"
+        stage('Prepare Workspace') {
+          sh(label: 'Prepare Workspace', script: DockerCommandBuilder.buildPrepareWorkspaceScript(cfg, false))
+        }
+        stage('Build SourceDeb') {
+          Closure execSourceDeb = {
+            sh(label: 'Build SourceDeb', script: DockerCommandBuilder.buildSourceDebScript(cfg, skipCleanup))
+          }
+          if (cfg.gitSshCredentialId) {
+            sshagent(credentials: [cfg.gitSshCredentialId as String]) {
+              execSourceDeb()
+            }
+          } else {
+            execSourceDeb()
+          }
+          if (fileExists('.pkg_version')) {
+            String pkgVersion = readFile('.pkg_version').trim()
+            if (pkgVersion) {
+              currentBuild.description = pkgVersion
+            }
+          }
+        }
+        stage('Upload Artifacts') {
+          retry(3) {
+            sshagent(credentials: [cfg.credentialId as String]) {
+              sh(
+                label: 'Upload Artifacts',
+                script: DockerCommandBuilder.buildRsyncUploadScript(cfg, remoteSubdir, 'sourcedeb')
+              )
+            }
+          }
+        }
+      } finally {
+        if (!skipCleanup) {
+          deleteDir()
+        }
+      }
+    }
+    stage('Import Package') {
+      build(
+        job: cfg.importPackageJobName as String,
+        parameters: [
+          string(name: 'subfolder', value: remoteSubdir),
+          string(name: 'debian_package_name', value: debianPkgName),
+        ],
+        wait: true,
+        propagate: true
+      )
+    }
+  }
+}
