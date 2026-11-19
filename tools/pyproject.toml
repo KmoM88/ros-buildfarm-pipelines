@@ -10,6 +10,9 @@ dependencies = ["setuptools<69", "jenkinsapi>=0.3.13", "PyYAML>=6.0", "empy>=3.3
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
+[project.scripts]
+prod-baseline = "buildfarm_tools.cli.prod_baseline:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["buildfarm_tools*"]
