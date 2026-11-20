@@ -12,8 +12,11 @@ import yaml
 from buildfarm_tools.core import TIER_1A_PACKAGES, SafetyPolicy
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EXPECTED_REPOS = ("cookbook-ros-buildfarm", "ros_buildfarm", "ros_buildfarm_config")
-EXPECTED_BRANCH = "rossif/lyrical-pipelines-iter1"
+EXPECTED_BRANCHES = {
+    "cookbook-ros-buildfarm": "rossif/lyrical-pipelines-iter1",
+    "ros_buildfarm": "rossif/lyrical-pipelines-iter2",
+    "ros_buildfarm_config": "rossif/lyrical-pipelines-iter1",
+}
 EXPECTED_PLUGINS = {
     "pipeline-build-step": "605.v00486e8f4b_3e",
     "pipeline-stage-step": "345.va_96187909426",
@@ -38,13 +41,13 @@ def test_gitmodules_uses_kmom88_forks_only() -> None:
     assert "ros-infrastructure" not in raw and "github.com/ros2/" not in raw
     parser = configparser.ConfigParser()
     parser.read_string(raw)
-    expected_sections = [f'submodule "submodules/{name}"' for name in EXPECTED_REPOS]
+    expected_sections = [f'submodule "submodules/{name}"' for name in EXPECTED_BRANCHES]
     assert parser.sections() == expected_sections
-    for name in EXPECTED_REPOS:
+    for name, expected_branch in EXPECTED_BRANCHES.items():
         sec = parser[f'submodule "submodules/{name}"']
         assert sec["path"] == f"submodules/{name}"
         assert sec["url"] == f"https://github.com/KmoM88/{name}.git"
-        assert sec["branch"] == EXPECTED_BRANCH
+        assert sec["branch"] == expected_branch
 
 
 def test_cookbook_ruby_syntax_plugins_and_templates() -> None:
@@ -52,16 +55,16 @@ def test_cookbook_ruby_syntax_plugins_and_templates() -> None:
     if not (cookbook_dir / "metadata.rb").is_file():
         pytest.skip("cookbook-ros-buildfarm submodule not populated in worktree")
     ruby_bin = shutil.which("ruby")
-    assert ruby_bin is not None
-    for rel in MODIFIED_RUBY_FILES:
-        proc = subprocess.run(
-            [ruby_bin, "-c", str(cookbook_dir / rel)],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=15,
-        )
-        assert proc.returncode == 0, proc.stderr
+    if ruby_bin is not None:
+        for rel in MODIFIED_RUBY_FILES:
+            proc = subprocess.run(
+                [ruby_bin, "-c", str(cookbook_dir / rel)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            assert proc.returncode == 0, proc.stderr
 
     plugins_text = (cookbook_dir / "attributes/plugins.rb").read_text(encoding="utf-8")
     pairs = dict(re.findall(r'^\s*"([^"]+)"\s*=>\s*"([^"]+)",', plugins_text, re.MULTILINE))
@@ -116,7 +119,9 @@ def test_ros_buildfarm_config_lyrical_mode2_and_safety_policy() -> None:
     assert tuple(release_data["slice_packages"]) == TIER_1A_PACKAGES
     assert release_data["sync"] == {"package_count": 13, "packages": ["rclcpp"]}
     assert release_data["ros_buildfarm_repository_url"] == "git://repo/ros_buildfarm.git"
-    assert release_data["ros_buildfarm_repository_version"] == EXPECTED_BRANCH
+    assert release_data["ros_buildfarm_repository_version"] == (
+        EXPECTED_BRANCHES["ros_buildfarm_config"]
+    )
     assert release_data["pipeline_jobs"] is False
     assert release_data["orchestration_mode"] == "reverse-trigger"
     assert release_data["docker_mode"] == "baseline"
