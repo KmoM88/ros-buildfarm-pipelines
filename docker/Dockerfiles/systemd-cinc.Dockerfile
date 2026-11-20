@@ -13,7 +13,7 @@ RUN apt-get update \
 
 RUN curl -fsSL https://omnitruck.cinc.sh/install.sh | bash -s -- -P cinc -v 19
 
-RUN mkdir -p /etc/cinc/cookbooks \
+RUN mkdir -p /etc/cinc/cookbooks /etc/modprobe.d \
     && git clone https://github.com/ros-infrastructure/cookbook-jenkins.git /etc/cinc/cookbooks/jenkins \
     && git -C /etc/cinc/cookbooks/jenkins checkout "${COOKBOOK_JENKINS_REF}" \
     && rm -rf /etc/cinc/cookbooks/jenkins/.git

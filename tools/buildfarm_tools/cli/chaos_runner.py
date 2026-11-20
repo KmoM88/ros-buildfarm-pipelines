@@ -29,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reconfigure", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--min-running", type=int, default=2)
     p.add_argument("--min-queued", type=int, default=3)
-    p.add_argument("--timeout-seconds", type=float, default=3600.0)
+    p.add_argument("--timeout-seconds", type=float, default=5400.0)
     p.add_argument("--env-file", type=Path, default=None)
     p.add_argument("--workspace-root", type=Path, default=Path.cwd())
     p.add_argument("--secrets-dir", type=Path, default=None)

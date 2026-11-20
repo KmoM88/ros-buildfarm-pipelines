@@ -70,7 +70,15 @@ class FilesystemArtifactStore:
     def _write(self, path: StrPath, content: str, redactor: Redactor) -> Path:
         active = redactor if redactor is not None else self._redactor
         text = active.scrub(content) if active is not None else content
-        return _atomic_write_text(self.base_dir / Path(path), text)
+        ref = next((p for p in (self.base_dir, *self.base_dir.parents) if p.exists()), None)
+        ref_stat = ref.stat() if ref is not None and os.geteuid() == 0 else None
+        written = _atomic_write_text(self.base_dir / Path(path), text)
+        written.chmod(0o644)
+        if ref_stat is not None:
+            for item in (written, written.parent, self.base_dir):
+                if item.exists():
+                    os.chown(item, ref_stat.st_uid, ref_stat.st_gid)
+        return written
 
     def write_json(self, path: StrPath, payload: Any, *, redactor: Redactor = None) -> Path:
         text = json.dumps(_to_serializable(payload), indent=2, sort_keys=True)

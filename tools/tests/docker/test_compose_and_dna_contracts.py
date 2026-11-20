@@ -51,6 +51,8 @@ def test_compose_topology_zero_host_ports_and_control_plane_mounts() -> None:
 
 def test_cinc_solo_and_dna_attribute_precedence_contracts() -> None:
     solo_rb = (CINC_DIR / "solo.rb").read_text(encoding="utf-8")
+    assert 'cache_path "/var/cache/cinc"' in solo_rb
+    assert 'chef_guid_path "/var/cache/cinc/cinc_guid"' in solo_rb
     assert 'cookbook_path ["/etc/cinc/cookbooks"]' in solo_rb
     assert 'data_bag_path "/etc/cinc/data_bags"' in solo_rb
     assert 'environment_path "/etc/cinc/local/environments"' in solo_rb
@@ -91,6 +93,7 @@ def test_cinc_solo_and_dna_attribute_precedence_contracts() -> None:
 def test_dockerfiles_and_lab_script_round2_advisories() -> None:
     systemd_df = (DOCKER_DIR / "Dockerfiles/systemd-cinc.Dockerfile").read_text(encoding="utf-8")
     assert "needrestart" in systemd_df and "/etc/cinc/cookbooks/jenkins" in systemd_df
+    assert "/etc/modprobe.d" in systemd_df
     assert "git config --system --add safe.directory '*'" in systemd_df
     assert "omnitruck.cinc.sh/install.sh | bash -s -- -P cinc -v 19" in systemd_df
     assert "/etc/systemd/system/git-daemon.service" in systemd_df

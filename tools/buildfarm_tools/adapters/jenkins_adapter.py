@@ -268,6 +268,12 @@ class JenkinsApiAdapter:
             build = Build(f"{job_url}/{build_number}", build_number, job=stub, depth=0)
             console = self.requester.get_and_confirm_status(f"{build.baseurl}/consoleText").text
             sections = parse_console_sections(console)
+            if not sections or all(s.duration_seconds == 0.0 for s in sections):
+                ts_r = self.requester.get_and_confirm_status(
+                    f"{build.baseurl}/timestamps/?elapsed=HH:mm:ss.SSS&appendLog", valid=[200, 404]
+                )
+                if ts_r.status_code == 200 and (ts_secs := parse_console_sections(ts_r.text)):
+                    sections = ts_secs
             if "WorkflowRun" in str(build._data.get("_class", "")) and not sections:
                 wf = self.requester.get_and_confirm_status(
                     f"{build.baseurl}/wfapi/describe", valid=[200, 404]
@@ -287,13 +293,15 @@ class JenkinsApiAdapter:
             else ("RUNNING" if build._data.get("building") else "UNKNOWN")
         )
         started = float(ts_ms) / 1000.0 if isinstance(ts_ms, (int, float)) and ts_ms > 0 else 0.0
+        desc = str(d).strip() if isinstance(d := build._data.get("description"), str) else ""
+        pkg_ver = extract_package_version(console) or (desc.split()[0] if desc else None)
         return BuildRecord(
             job_name=job_name,
             build_number=build_number,
             status=status,
             duration_seconds=max(0.0, build.get_duration().total_seconds()),
             started_at_epoch=started,
-            package_version=extract_package_version(console),
+            package_version=pkg_ver,
             sections=sections,
         )
 
