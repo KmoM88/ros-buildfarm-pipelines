@@ -96,3 +96,85 @@ def test_metrics_report_cli_writes_atomic_markdown_and_redacts_env_secrets(
     content = out_f.read_text(encoding="utf-8")
     assert "option-a-wave-orchestrator-shared-generator-and-base" in content and "100.0%" in content
     assert env_secret not in content and env_secret not in caplog.text
+
+
+def _mk_bin(
+    pkg: str, num: int, t0: float, db2: float, inst: float, cmp_s: float
+) -> core.BuildRecord:
+    secs = (
+        core.SectionTiming("Run Dockerfile - binarydeb task", 10.0),
+        core.SectionTiming("Build Dockerfile - build binarydeb", db2),
+        core.SectionTiming("install binarydeb build-depends", inst),
+        core.SectionTiming("Run Dockerfile - build binarydeb", cmp_s),
+    )
+    dur = 10.0 + db2 + inst + cmp_s
+    return core.BuildRecord(f"Lbin_uR64__{pkg}", num, "SUCCESS", dur, t0, None, secs)
+
+
+def test_iter2_report_isolates_s1_builds_computes_breakeven_and_cli_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dotenv_loader, "DEFAULT_WORKSPACE_ENV", tmp_path / "missing.env")
+    secret = "iter2-secret-token-7788"
+    redactor = adp.RedactingFilter()
+    redactor.register_secret(secret)
+    store = FakeArtifactStore(redactor=None)
+    ctx = core.DeadlineContext.from_timeout(30.0, clock=FakeClock(0.0))
+
+    store.append_jsonl(orch.BUILDS_ARTIFACT, _mk_bin("ament_package", 1, 10.0, 99.0, 0.0, 80.0))
+    pkgs = ("ament_package", "ament_cmake", "rcutils", "rclcpp")
+    d1_r = [_mk_bin(p, 2, 100 + i, 30.0, 0.0, 40.0) for i, p in enumerate(pkgs)]
+    d2_r = [_mk_bin(p, 3, 200 + i, 0.0, 20.0 if i < 2 else 14.0, 40.0) for i, p in enumerate(pkgs)]
+    d3_r = [_mk_bin(p, 4, 300 + i, 0.0, 20.0 if i < 2 else 5.0, 40.0) for i, p in enumerate(pkgs)]
+    s3_r = [_mk_bin(p, 5, 400.0 + i, 0.0, 95.0, 120.0) for i, p in enumerate(pkgs)]
+    for rec in (*d1_r, d1_r[0], *d2_r, *d3_r, *s3_r):
+        store.append_jsonl(orch.BUILDS_ARTIFACT, rec)
+
+    dm = core.DockerMode
+    w_d1 = core.summarize_wave(d1_r, "D1", dm.BUILDKIT_APT_CACHE, wall_clock_seconds=1600.0)
+    w_d2 = core.summarize_wave(d2_r, f"D2-{secret}", dm.EPHEMERAL_RUN, wall_clock_seconds=1420.0)
+    w_d3 = core.summarize_wave(
+        d3_r, "D3", dm.AMENT_BASE, wall_clock_seconds=1490.0, ament_refresh_seconds=31.0
+    )
+    for w in (w_d1, w_d2, w_d3):
+        store.append_jsonl(orch.WAVES_ARTIFACT, w)
+    c_s3 = core.ChaosScenarioResult(core.ScenarioId.S3, "D2", 3, 3, 100.0, 13, 13, 100.0, 44.2, 13)
+    store.append_jsonl(orch.CHAOS_RESULTS_ARTIFACT, c_s3)
+    snap = core.StorageSnapshot("s4-post-prune", 80 * core.GIB, 80 * core.GIB, 80 * core.GIB, 0)
+    store.append_jsonl(orch.STORAGE_SNAPSHOTS_ARTIFACT, snap)
+
+    flow = orch.ReportingFlow(store, redactor=redactor)
+    bun = flow.load_bundle(ctx)
+    for bad in (0, 3, True):
+        with pytest.raises(ValueError):
+            flow.render_markdown(bun, iteration=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            flow.generate_report(ctx, iteration=bad)  # type: ignore[arg-type]
+
+    assert flow.generate_report(ctx, iteration=1).markdown == flow.generate_report(ctx).markdown
+    md2 = flow.generate_report(ctx, iteration=2).markdown
+    assert store.files[orch.DEFAULT_ITER2_REPORT_PATH] == md2
+    iter2_h1 = (
+        "# Iteration 2 Container & Docker Optimization Metrics Report — "
+        "ROS 2 lyrical (resolute amd64)"
+    )
+    assert md2.startswith(iter2_h1)
+    assert "**Empirical Winner**: `D2-[REDACTED]` (`ephemeral-run`, `4/4` succeeded" in md2
+    assert "| D3 | ament-base | Wave 0-2 (ament_*) | 2 | 10.0 | 0.0 | 20.0 | 40.0 |" in md2
+    assert "| D3 | ament-base | Wave 3-8 (rcutils..rclcpp) | 2 | 10.0 | 0.0 | 5.0 | 40.0 |" in md2
+    assert "`14.0s -> 5.0s` vs. `ephemeral-run` (`+9.0s/pkg` saved; break-even at `4`" in md2
+    assert "| S3 | freestyle (Iter 1) | 0/2 (0.0%) |" in md2 and "| S3 | D2 | 3/3 (100.0%) |" in md2
+    assert secret not in md2 and len(md2.splitlines()) <= 140
+
+    d3_slow = [_mk_bin(p, 6, 500.0 + i, 0.0, 14.0, 40.0) for i, p in enumerate(pkgs)]
+    w_slow = core.summarize_wave(d3_slow, "D3s", dm.AMENT_BASE, ament_refresh_seconds=25.0)
+    md_slow = flow.render_markdown(
+        orch.MetricsBundle(waves=(w_d2, w_slow), builds=(*d2_r, *d3_slow)), iteration=2
+    )
+    assert "break-even not reached" in md_slow
+
+    monkeypatch.chdir(tmp_path)
+    m_dir = tmp_path / "artifacts/metrics_iter2"
+    adp.FilesystemArtifactStore(m_dir).append_jsonl(orch.WAVES_ARTIFACT, w_d1)
+    assert main(["--iteration", "2", "--metrics-dir", str(m_dir)], environ={}) == 0
+    assert (tmp_path / orch.DEFAULT_ITER2_REPORT_PATH).is_file()
