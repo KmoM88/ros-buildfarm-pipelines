@@ -2,6 +2,13 @@
 
 from buildfarm_tools.adapters.artifact_store import ArtifactStorePort, FilesystemArtifactStore
 from buildfarm_tools.adapters.dotenv_loader import DEFAULT_WORKSPACE_ENV, load_env_file
+from buildfarm_tools.adapters.jenkins_adapter import (
+    MUTATING_JENKINS_PATH_SEGMENTS,
+    GuardedJenkinsRequester,
+    JenkinsPort,
+    JobState,
+    QueueItemInfo,
+)
 from buildfarm_tools.adapters.logging_redactor import (
     GLOBAL_REDACTOR,
     RedactingFilter,
