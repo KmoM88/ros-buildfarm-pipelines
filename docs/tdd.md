@@ -492,3 +492,36 @@ ros-buildfarm-pipelines/
 | **Concurrent `binarydeb` completions race on `reprepro` BerkeleyDB locks during `import-package`** | Medium | High | Preserve `Lrel_import-package` bound to single-executor `building_repository` node (`concurrentBuild: false`) triggered via `build(job: 'Lrel_import-package', wait: true)` so Jenkins serializes `reprepro` imports identically to production. |
 | **Nested Docker (`DinD`) storage fills host disk during multi-wave testing** | Medium | Medium | Enforce `farm_storage.py` pre-wave watermarks, `docker volume prune -f` for leaked `/var/cache/apt/archives` volumes, `reprepro deleteunreferenced`, and `ccache` max-size caps. |
 | **Downstream tools (`build_release_status_page.py`, `trigger_jobs.py`) assume `<project>` job names or console markers** | Low (Option A) / High (Option B) | Medium | Option A keeps exact `Lsrc_*` / `Lbin_*` job names and `# BEGIN SECTION` log markers, maintaining 100% compatibility with status pages and `reconfigure_jobs.groovy.em`. |
+
+---
+
+## 10. Iteration 2 — Scope, Architecture & Optimization Plan
+
+With Iteration 1 empirically validated end-to-end on the 13-package ROS 2 `lyrical` (`ubuntu:resolute:amd64`) Tier 1A slice—achieving `100.0%` in-flight build and wave-cascade survival across both graceful restarts and `SIGKILL` (`S2`/`S3`, vs. `0.0%` in-flight survival in Freestyle), a `+33.0%` full-wave speedup (`1816.3s` vs. `2709.9s`) via pre-baked registry images (`Opts 1 & 2`), flat `154 MiB` post-GC controller heap, and `+60.2 GiB` subsystem-safe warm storage reclamation (`S4`), as detailed in [`docs/reports/iteration1_metrics_report.md`](reports/iteration1_metrics_report.md)—Iteration 2 scales the Pipeline architecture across the full `ros_core` closure and multi-arch builds. Candidate optimizations and expansions deferred beyond Iteration 2 (`BL-01`–`BL-05`) are tracked separately in [`docs/backlog.md`](backlog.md).
+
+### 10.1 Baseline Architecture & Production Hardening Carry-Over
+
+Iteration 2 standardizes on **`option-a-wave-orchestrator-shared-generator-and-base`** (`Lrel_pipeline-trigger-wave` topological wave orchestration, `SURVIVABLE_NONATOMIC` CPS durability, detached executor release prior to `Lrel_import-package`, and shared `task-generator` + `binarydeb-base` images) as its reference baseline, and promotes all three live production-hardening fixes uncovered during Iteration 1 into permanent cookbook and generator defaults:
+
+1. **`pam_systemd` `gpg-agent` Socket Persistence on `repo`**: Enforce `loginctl enable-linger jenkins-agent` in `cookbook-ros-buildfarm/recipes/repo.rb` so `systemd-logind` (`UserStopDelaySec=10s`, `Linger=no` on Ubuntu 24.04) never tears down `/run/user/<uid>/gnupg/S.gpg-agent` mid-`reprepro` `InRelease` signing after short-lived `sshagent` + `rsync` artifact uploads disconnect.
+2. **Automatic Legacy Cron Suppression Under `wave-orchestrator`**: Keep `Lrel_trigger-jobs` and `Lrel_trigger-missed-jobs` automatically disabled in `generate_release_maintenance_jobs.py` whenever `orchestration_mode == 'wave-orchestrator'`, preventing `H/15 * * * *` periodic cron sweeps from queuing duplicate or out-of-order binary builds mid-wave.
+3. **Ubuntu 24.04 DinD Storage Driver & BuildKit Packaging**: Codify explicit `"storage-driver": "overlay2"` on `/var/lib/docker` alongside `package 'docker-buildx'` in `cookbook-ros-buildfarm` so Ubuntu 24.04 build agents avoid Docker 29.1's `io.containerd.snapshotter.v1` overlay-on-overlay failures and guarantee BuildKit CLI availability.
+
+### 10.2 Dynamic APT-Diff Wave Partitioning & Full `lyrical` `ros_core` Scaling (`amd64` + `arm64`)
+
+1. **Dynamic APT-State Wave Computation**: Upgrade `Lrel_pipeline-trigger-wave` (`rosReleaseWaveOrchestrator`) from static Tier 1A `binaryWaves` arrays to dynamic missing/outdated package wave calculation against live `/var/repos/ubuntu/building` APT state (mirroring `partition_packages` topological diffing in `ros_buildfarm` while preserving idempotent post-restart wave resumption).
+2. **Progressive `ros_core` Closure Expansion**: Scale the `lyrical` slice in `KmoM88/ros_buildfarm_config` from the `13`-package Tier 1A spine first to the **`116`-package Tier 1A transitive closure**, and then to the **full `lyrical` `ros_core` closure** (`32` direct `<exec_depend>` packages / `170` transitive build-and-run packages in current `ros2/variants`, excluding `desktop`, GUI, and third-party packages), transitioning from Mode 2 prerequisite fallback toward self-contained Mode 1 local APT closure.
+3. **Multi-Architecture Waves (`ubuntu:resolute:arm64`)**: Provision an `agent-arm64` Swarm builder (`BuildKit` + `QEMU`/`binfmt_misc` execution for `release-ubuntu-arm64-build.yaml`), extend `Lrel_prepare-base-images` to publish per-target `amd64` and `arm64` base images, and validate concurrent multi-arch wave fan-out and serialized `reprepro` imports.
+
+### 10.3 Head-to-Head Benchmark: Option A (`wave-orchestrator`) vs. Option B (Consolidated Per-Package Pipeline)
+
+1. **Option B Implementation**: Add consolidated per-package `<flow-definition>` templates and Shared Library entrypoints (`1` Pipeline job per ROS package executing `sourcedeb` → `import-package` → `parallel(binarydeb amd64, binarydeb arm64)` → `import-package` within a single `WorkflowRun`).
+2. **Controlled `ros_core`-Scale Comparison**: Benchmark Option B directly against Option A (`wave-orchestrator`) across Scenarios S1–S3 on the `116`–`170` package `amd64` + `arm64` closure, measuring:
+   - Total Jenkins job-count and controller `RunMap` / disk reduction (`~50%` single-arch, `~67%` dual-arch) plus `Lrel_reconfigure-jobs` reconfiguration latency.
+   - End-to-end wave makespan and intra-package `sourcedeb` → `binarydeb` handoff latency vs. global topological wave barriers.
+   - `systemctl restart` / `SIGKILL` recovery behavior, controller JVM heap/GC profile, and compatibility trade-offs with `reprepro --invalidate` and upstream release status pages.
+
+### 10.4 Persistent BuildKit APT Cache Mounts & Public Base-Image Registry Hosting
+
+1. **BuildKit Persistent APT Cache Mounts (`--mount=type=cache`)**: Replace upstream `VOLUME ["/var/cache/apt/archives"]` declarations in `ros_buildfarm` `binarypkg_create_task.Dockerfile.em` and `binarypkg_task.Dockerfile.em` with `RUN --mount=type=cache,target=/var/cache/apt/archives,sharing=locked`. Measure the reduction in per-package `Docker Build #2` `apt-get` download/unpack wall time (currently `49.2s` with Opts 1+2) while eliminating leaked anonymous DinD volumes at the source (`0` leaked volumes without waiting for `farm-storage` pruning).
+2. **External OCI Registry Evaluation (`GHCR` vs. `AWS ECR`)**: Because production `build.ros2.org` runs no internal container registry, benchmark publishing and pulling the public-only, zero-secret `task-generator` (`~713 MB`) and `binarydeb-base` (`~712 MB`) images via **GitHub Container Registry (`ghcr.io/ros-infrastructure/*`)** vs. **same-region Amazon ECR**, comparing cold/warm pull throughput, BuildKit `--cache-from` layer reuse, egress cost, and unauthenticated/IAM pull ergonomics for autoscaled EC2 agents.
