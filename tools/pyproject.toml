@@ -15,6 +15,7 @@ prod-baseline = "buildfarm_tools.cli.prod_baseline:main"
 farm-storage = "buildfarm_tools.cli.farm_storage:main"
 lab-ctl = "buildfarm_tools.cli.lab_ctl:main"
 chaos-runner = "buildfarm_tools.cli.chaos_runner:main"
+metrics-report = "buildfarm_tools.cli.metrics_report:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
