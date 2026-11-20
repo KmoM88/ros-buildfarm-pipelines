@@ -52,8 +52,10 @@ def test_ros_release_sourcedeb_durable_sh_budget_upload_and_executor_release() -
     assert "def call(Map cfg = [:])" in src
     assert len(re.findall(r"\bsh\s*\(", src)) <= 3
     assert "sshPublisher" not in src and "Matcher" not in src
-    _, node_body, post_node = _extract_brace_block(src, "node(nodeLabel)")
+    pre_node, node_body, post_node = _extract_brace_block(src, "node(nodeLabel)")
+    assert "for (int nodeAttempt = 0; nodeAttempt < 2; nodeAttempt++)" in pre_node
     for token in (
+        "enteredNode = true",
         "DockerCommandBuilder.buildPrepareWorkspaceScript(cfg, false)",
         "DockerCommandBuilder.buildSourceDebScript(cfg, skipCleanup)",
         "DockerCommandBuilder.buildRsyncUploadScript(cfg, remoteSubdir, 'sourcedeb')",
@@ -70,6 +72,7 @@ def test_ros_release_sourcedeb_durable_sh_budget_upload_and_executor_release() -
         "job: cfg.importPackageJobName as String",
         "name: 'subfolder'",
         "name: 'debian_package_name'",
+        "quietPeriod: 0",
         "wait: true",
         "propagate: true",
     ):
@@ -87,6 +90,7 @@ def test_ros_release_binarydeb_upstream_gate_sh_budget_and_sync_gating() -> None
         assert f"'{mode.value}'" in bin_groovy
 
     pre_node, node_body, post_node = _extract_brace_block(bin_groovy, "node(nodeLabel)")
+    assert "for (int nodeAttempt = 0; nodeAttempt < 2; nodeAttempt++)" in pre_node
     assert "UpstreamVerifier.verifyRecursiveUpstreams(currentBuild)" in pre_node
     assert "currentBuild.result = 'ABORTED'" in pre_node
     _, verify_stage, after_verify_stage = _extract_brace_block(
@@ -96,6 +100,7 @@ def test_ros_release_binarydeb_upstream_gate_sh_budget_and_sync_gating() -> None
     assert "if (upstreamAborted)" in after_verify_stage and "return" in after_verify_stage
 
     for token in (
+        "enteredNode = true",
         "DockerCommandBuilder.buildPrepareWorkspaceScript(cfg, true)",
         "DockerCommandBuilder.buildBinaryTaskGenScript(cfg)",
         "DockerCommandBuilder.buildBinaryCompileScript(cfg, skipCleanup)",
@@ -109,6 +114,7 @@ def test_ros_release_binarydeb_upstream_gate_sh_budget_and_sync_gating() -> None
     assert "build(" not in node_body
     for token in (
         "stage('Import Package')",
+        "quietPeriod: 0",
         "wait: true",
         "propagate: true",
         "cfg.triggerSyncOnComplete != false",

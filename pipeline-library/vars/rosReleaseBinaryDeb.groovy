@@ -34,7 +34,11 @@ def call(Map cfg = [:]) {
   }
 
   timeout(time: timeoutMinutes, unit: 'MINUTES') {
+    for (int nodeAttempt = 0; nodeAttempt < 2; nodeAttempt++) {
+    boolean enteredNode = false
+    try {
     node(nodeLabel) {
+      enteredNode = true
       try {
         remoteSubdir = "${cfg.osCodeName}/${env.JOB_NAME}__${env.BUILD_NUMBER}"
         stage('Prepare Workspace') {
@@ -68,6 +72,14 @@ def call(Map cfg = [:]) {
         }
       }
     }
+    break
+    } catch (Throwable err) {
+      if (enteredNode || nodeAttempt == 1) {
+        throw err
+      }
+      echo "Re-requesting node(${nodeLabel}) after pre-allocation queue interruption: ${err}"
+    }
+    }
     stage('Import Package') {
       build(
         job: cfg.importPackageJobName as String,
@@ -75,6 +87,7 @@ def call(Map cfg = [:]) {
           string(name: 'subfolder', value: remoteSubdir),
           string(name: 'debian_package_name', value: debianPkgName),
         ],
+        quietPeriod: 0,
         wait: true,
         propagate: true
       )
