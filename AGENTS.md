@@ -7,8 +7,9 @@ This document defines mandatory rules, safety boundaries, and engineering conven
 - **Objective**: Explore the feasibility of migrating ROS 2 Jenkins buildfarm jobs from Freestyle ("freeform") jobs to Jenkins Pipelines via a metrics-driven, multi-iteration MVP/PoC.
 - **Primary Problem**: Prevent **running and queued job loss** (and broken downstream release cascades) when the Jenkins controller stalls, crashes (`SIGKILL`), or reboots, while capturing broader Pipeline advantages and buildfarm optimizations (such as Docker image/layer reuse across jobs).
 - **Iterative Scope**:
-  - **Iteration 1**: Target **ROS 2 `lyrical`** on **Ubuntu 26.04 (`resolute`) `amd64`**, focusing on a foundational bottom-up slice of **core `release` jobs** (`ros_core`-level packages maintained by core ROS/ROS 2 organizations, excluding `desktop` and third-party packages), executed end-to-end against a **local headless Docker Compose buildfarm replica**.
-  - **Subsequent Iterations**: Open-ended iterative expansion—e.g., scaling to the full `ros_core` closure, adding `arm64` (BuildKit/QEMU) or other platforms, adding **`rolling`**, comparing additional Pipeline architectures, migrating `devel`/`ci` job families, and eventually running coordinated staging validation on `build.test.ros2.org`.
+  - **Iteration 1** *(Completed)*: Target **ROS 2 `lyrical`** on **Ubuntu 26.04 (`resolute`) `amd64`**, focusing on the 13-package Tier 1A core `release` slice (`ament_package` → `rclcpp`) against the local headless Docker Compose buildfarm replica (`Option A` `wave-orchestrator` + `Opts 1 & 2` validated).
+  - **Iteration 2** *(Current)*: Keep the exact same **13-package ROS 2 `lyrical` (`ubuntu:resolute:amd64`) slice** and benchmark **Docker Build & Container Optimizations** (`D1` BuildKit persistent APT cache mount + `VOLUME` removal, `D2` zero-`docker build` ephemeral `docker run --rm binarydeb-base`, and `D3` tiered `ament-base` image).
+  - **Subsequent Iterations (`docs/backlog.md`)**: Focused single-axis iterations—comparing Option B consolidated per-package Pipelines, dynamic APT-diff wave scaling to full `ros_core`, external registries (`GHCR`/`ECR`), `devel`/`ci` job families, **`rolling`**, and coordinated staging validation on `build.test.ros2.org`.
 
 ## 2. Execution Environments & Jenkins Safety Rules (CRITICAL)
 
@@ -61,7 +62,9 @@ The `gh` CLI is authenticated (`KmoM88`) with read access across public and auth
 - **Programming Language**: Use **Python** for all tooling, Jenkins API clients, local lab orchestration helpers, storage cleanup scripts, and metric analyzers created in this repository.
 - **Repository as Source of Truth**:
   - This Git repository (`KmoM88/ros-buildfarm-pipelines`) is the **primary workspace and single Source of Truth** for documentation, iterative TDD updates (`docs/tdd.md`), Docker Compose lab definitions, Python tooling, and forked submodules.
-- **Google Drive Deliverables**:
+- **Google Drive Deliverables** (published as native Google Docs from Markdown sources in Git):
   - **Folder**: [`ros-buildfarm-pipelines`](https://drive.google.com/drive/folders/1OIJLAvCTdJkqgtGF5NM9CFCwcld7Ctrf) (Folder ID: `1OIJLAvCTdJkqgtGF5NM9CFCwcld7Ctrf`).
-  - **Published TDD (`tdd.md`)**: File ID `1XMR206cjB7K_RnKRJ7b2D2FOkq31huJy` (update in-place from `docs/tdd.md` to preserve URL and comments).
+  - **Published TDD (`gdoc`)**: Doc ID `1KTkLcTU85-Glg9MiT0SO_rLgWjeq-hFCLC9RUOC6Gac` (synced from `docs/tdd.md`; legacy initial `text/markdown` copy: `1XMR206cjB7K_RnKRJ7b2D2FOkq31huJy`).
+  - **Iteration 1 Metrics Report (`gdoc`)**: Doc ID `1I_zmlfykTLUaO66bv04qO2P7kmkgPAlWIXtrSJHlNcw` (from `docs/reports/iteration1_metrics_report.md`).
+  - **Future Iterations Backlog (`gdoc`)**: Doc ID `1nmtyt1LHyJwKuinu9sh5CI9ae5logcC8Rq08yQLqySw` (from `docs/backlog.md`).
   - **Role**: Hosts published milestone outputs generated from this repository—starting with the iterative Technical Design Document (TDD), and expanding over time to metrics reports, PoC results, and upstream migration proposals.
