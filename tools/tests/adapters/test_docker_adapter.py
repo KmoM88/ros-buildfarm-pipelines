@@ -32,7 +32,8 @@ def test_docker_adapter_warm_preserve_cold_reset_registry_chaos_and_deadlines() 
         "ubuntu:resolute\nregistry:5000/ros-buildfarm/task-generator-lyrical-amd64:resolute\n"
         "registry:5000/ros-buildfarm/binarydeb-base-lyrical-amd64:resolute\n"
         "sourcedeb.lyrical_ament_package:latest\nbinarydeb_task_generation.lyrical_rclcpp:latest\n"
-        "binarydeb_build.lyrical_rclcpp:latest\nsourcedeb.dangling:<none>\n"
+        "binarydeb_build.lyrical_rclcpp:latest\nbinarydeb_uR64_rcl:1.0\n"
+        "binarydeb.dangling:<none>\nsourcedeb.dangling:<none>\n"
     )
 
     def runner(
@@ -74,6 +75,7 @@ def test_docker_adapter_warm_preserve_cold_reset_registry_chaos_and_deadlines() 
     assert [c for c, _, _ in recorded] == [
         [*ag, "docker", "system", "prune", "--all", "--volumes", "--force"],
         [*ag, "docker", "builder", "prune", "--all", "--force"],
+        [*ag, "rm", "-rf", "--", "/home/jenkins-agent/.cache/ros-buildfarm-apt"],
     ]
 
     recorded.clear()
@@ -104,6 +106,7 @@ def test_docker_adapter_warm_preserve_cold_reset_registry_chaos_and_deadlines() 
     ]
     assert adapter.get_free_disk_bytes(ctx, "rosbf-repo") == 85899345920
     assert adapter.count_agent_anonymous_volumes(ctx) == 1
+    assert adapter.count_agent_ephemeral_binarydeb_images(ctx) == 3
     adapter.exec_command(
         ctx, "rosbf-repo", ["cat"], user="jenkins-agent", env={"A": "1"}, input_text="hi"
     )

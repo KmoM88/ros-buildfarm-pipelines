@@ -1,8 +1,12 @@
 """Hermetic unit tests for disk watermark policy, survival rates, wave math, and tables."""
 
+from pathlib import Path
+
 import pytest
 
+from buildfarm_tools import adapters as adp
 from buildfarm_tools import core
+from buildfarm_tools import orchestration as orch
 
 
 def test_watermark_policy_boundaries() -> None:
@@ -67,3 +71,54 @@ def test_survival_rate_wave_summary_and_markdown_tables() -> None:
         core.ScenarioId.S3, "Option A", 3, 3, 100.0, 13, 13, 100.0, 18.5, 13
     )
     assert "| S3 | Option A | 3/3 (100.0%) |" in core.format_chaos_table((chaos,))
+
+
+def test_iter2_docker_modes_install_deps_and_wave_summary_jsonl_roundtrip(tmp_path: Path) -> None:
+    assert (
+        core.DockerMode.BUILDKIT_APT_CACHE.value,
+        core.DockerMode.EPHEMERAL_RUN.value,
+        core.DockerMode.AMENT_BASE.value,
+    ) == ("buildkit-apt-cache", "ephemeral-run", "ament-base")
+    sec = core.SectionTiming
+    r1 = core.BuildRecord(
+        "Lbin_rcutils",
+        1,
+        "SUCCESS",
+        40.0,
+        10.0,
+        sections=(sec("install binarydeb build-depends", 9.0), sec("compile", 25.0)),
+    )
+    r2 = core.BuildRecord(
+        "Lbin_rclcpp",
+        1,
+        "SUCCESS",
+        50.0,
+        20.0,
+        sections=(sec("install build-depends", 15.0), sec("compile", 31.0)),
+    )
+    assert core.compute_section_medians((r1, r2))["install_deps"] == pytest.approx(12.0)
+    w_iter2 = core.summarize_wave(
+        (r1, r2),
+        "D3",
+        core.DockerMode.AMENT_BASE,
+        post_wave_anon_volumes=0,
+        ephemeral_binarydeb_images=0,
+        ament_refresh_seconds=28.4,
+    )
+    assert (w_iter2.mean_install_deps_seconds, w_iter2.ament_refresh_seconds) == (12.0, 28.4)
+    store = adp.FilesystemArtifactStore(tmp_path)
+    store.append_jsonl(
+        orch.WAVES_ARTIFACT,
+        {
+            "label": "iter1-legacy",
+            "docker_mode": "shared-generator-and-base",
+            "package_count": 13,
+            "succeeded_count": 13,
+            "wall_clock_seconds": 1816.3,
+        },
+    )
+    store.append_jsonl(orch.WAVES_ARTIFACT, w_iter2)
+    loaded = orch.ReportingFlow(store).load_bundle(core.DeadlineContext.from_timeout(10.0)).waves
+    assert loaded[0].mean_install_deps_seconds == 0.0 and loaded[0].ament_refresh_seconds == 0.0
+    assert loaded[0].post_wave_anon_volumes == 0 and loaded[0].ephemeral_binarydeb_images == 0
+    assert loaded[1] == w_iter2

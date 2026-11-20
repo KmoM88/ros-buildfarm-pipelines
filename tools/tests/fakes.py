@@ -222,6 +222,7 @@ class FakeDockerAdapter(_RecordedFake):
     _prefix: ClassVar[str] = "docker"
     free_disk_bytes: int | Mapping[str, int] = 100 * 1024**3
     anonymous_volumes: int = 0
+    ephemeral_binarydeb_images: int = 0
     jenkins_jvm_pid: int = 4242
     jenkins_running: bool = True
     exec_handler: Callable[..., CmdProc] | None = None
@@ -257,6 +258,7 @@ class FakeDockerAdapter(_RecordedFake):
             raise ValueError(f"Unsupported prune mode: {mode!r}")
         ctx.check()
         self.anonymous_volumes = 0
+        self.ephemeral_binarydeb_images = 0
         self._rec("prune_agent_docker", mode, tag=mode)
 
     def garbage_collect_registry(self, ctx: Ctx, delete_tags: Sequence[str] = ()) -> None:
@@ -298,6 +300,11 @@ class FakeDockerAdapter(_RecordedFake):
         ctx.check()
         self._rec("count_agent_anonymous_volumes")
         return self.anonymous_volumes
+
+    def count_agent_ephemeral_binarydeb_images(self, ctx: Ctx) -> int:
+        ctx.check()
+        self._rec("count_agent_ephemeral_binarydeb_images")
+        return self.ephemeral_binarydeb_images
 
 
 @dataclass
