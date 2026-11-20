@@ -51,15 +51,32 @@ def test_ros_release_wave_orchestrator_cps_safety_idempotency_and_zero_node() ->
         "Map<String, Closure> branches = [:]",
         "branches[jobName] = createJobBranch(jobName, completedJobs)",
         "completedJobs.contains(jobName)",
+        "timeout(time: 20, unit: 'MINUTES')",
+        "quietPeriod: 0",
+        "propagate: false",
+        "run.result == 'ABORTED'",
         "completedJobs.add(jobName)",
         "parallel(branches)",
         "runParallelWave('SourceDeb Wave', sourceJobs, completedJobs)",
         'runParallelWave("BinaryDeb Wave ${w}", waveJobs, completedJobs)',
+        (
+            "dockerMode == 'ament-base' && refreshAmentJob"
+            " && refreshWaveRaw != null && w == (refreshWaveRaw as int)"
+        ),
+        "stage('Refresh Ament Base Image')",
+        "completedJobs.contains('refresh-ament-base')",
+        "booleanParam(name: 'ament_only', value: true)",
+        "completedJobs.add('refresh-ament-base')",
         "stage('Sync Packages to Testing')",
-        "build(job: syncJobName, wait: true, propagate: true)",
+        "build(job: syncJobName, quietPeriod: 0, wait: true, propagate: true)",
         "completedJobs.add(syncJobName)",
     ):
         assert token in src
+    assert (
+        src.index('runParallelWave("BinaryDeb Wave ${w}"')
+        < src.index("stage('Refresh Ament Base Image')")
+        < src.index("stage('Sync Packages to Testing')")
+    )
 
 
 def test_ros_prepare_base_images_opt1_opt2_uid_network_and_prebaked_parity() -> None:
@@ -68,9 +85,12 @@ def test_ros_prepare_base_images_opt1_opt2_uid_network_and_prebaked_parity() -> 
     stripped = _mask_comments_and_strings(src)
 
     assert "def call(Map cfg = [:])" in src
-    assert len(re.findall(r"\bsh\s*\(", stripped)) == 3
+    assert len(re.findall(r"\bsh\s*\(", stripped)) == 4
     assert re.search(r"\.(each|collect|findAll)\s*[\(\{]", stripped) is None
     assert "synchronized" not in stripped and "Matcher" not in src
+    assert 'VOLUME ["/var/cache/apt/archives"]' not in src
+    assert "apt-get clean" not in src and "update-install-clean" not in src
+    assert src.count("RUN --mount=type=cache,target=/var/cache/apt/archives,sharing=locked") == 3
 
     for line in src.splitlines():
         if "docker build " in line or "docker run " in line:
@@ -79,7 +99,22 @@ def test_ros_prepare_base_images_opt1_opt2_uid_network_and_prebaked_parity() -> 
     for token in (
         "registry:5000/ros-buildfarm/task-generator-${distro}-${arch}:${osCodeName}",
         "registry:5000/ros-buildfarm/binarydeb-base-${distro}-${arch}:${osCodeName}",
+        "registry:5000/ros-buildfarm/ament-base-${distro}-${arch}:${osCodeName}",
         'baseImage.startsWith("${override}:")',
+        'amentImage.startsWith("${override}:")',
+        "params?.ament_only",
+        "stage('Build & Push Ament Base Image')",
+        "ctx_ament_base",
+        "FROM ${baseImage}",
+        "ARG AMENT_REFRESH_TS=0",
+        r'echo \"ament_refresh_ts=\${AMENT_REFRESH_TS}\"',
+        (
+            "apt.py update-install -q -y ros-${distro}-ament-cmake"
+            " ros-${distro}-ament-cmake-ros ros-${distro}-ros-workspace pkg-config"
+        ),
+        "--build-arg AMENT_REFRESH_TS=$(date -u +%Y%m%d%H%M%S)",
+        "rm -f /etc/apt/apt.conf.d/docker-clean",
+        "/etc/apt/apt.conf.d/keep-cache",
         "AGENT_UID=$(id -u)",
         r"--build-arg BUILDFARM_UID=\${AGENT_UID}",
         "BUILDKIT_INLINE_CACHE=1",
