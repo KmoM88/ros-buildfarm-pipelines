@@ -1,0 +1,20 @@
+{
+  "docker": {
+    "insecure_registries": ["registry:5000", "repo:5000"],
+    "registry_mirrors": ["http://repo:5000"]
+  },
+  "jenkins": {
+    "block_api_endpoints": false,
+    "jenkins_java_opts": "-Xmx4g -Xms2g -Xlog:gc*:file=/var/log/jenkins/gc.log:time,uptime,level,tags:filecount=3,filesize=20m -Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true -Dhudson.model.Queue.saver.intervalSeconds=10"
+  },
+  "ros_buildfarm": {
+    "jenkins": {
+      "disk_space_free_threshold": "10G",
+      "disk_space_warning_threshold": "20G",
+      "ghprb_manage_webhooks": false,
+      "pipeline_shared_lib_remote": "git://repo/pipeline-library.git",
+      "server_name": "jenkins:8080"
+    }
+  },
+  "run_list": ["recipe[ros_buildfarm::jenkins]"]
+}

@@ -1,0 +1,16 @@
+{
+  "docker": {
+    "insecure_registries": ["registry:5000", "repo:5000"],
+    "registry_mirrors": ["http://repo:5000"]
+  },
+  "ros_buildfarm": {
+    "agent": {
+      "docker_disk_cleanup_cron": false,
+      "executors": 2,
+      "labels": ["buildagent"],
+      "nodename": "agent-amd64"
+    },
+    "jenkins_url": "http://jenkins:8080"
+  },
+  "run_list": ["recipe[ros_buildfarm::agent]"]
+}

@@ -1,0 +1,15 @@
+{
+  "docker": {
+    "insecure_registries": ["registry:5000", "repo:5000"],
+    "registry_mirrors": ["http://localhost:5000"]
+  },
+  "ros_buildfarm": {
+    "apt_repos": {
+      "architectures": ["amd64", "source"],
+      "suites": ["resolute"]
+    },
+    "jenkins_url": "http://jenkins:8080",
+    "rpm_repos": {}
+  },
+  "run_list": ["recipe[ros_buildfarm::repo]"]
+}
