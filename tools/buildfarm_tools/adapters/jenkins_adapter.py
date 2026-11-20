@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Final, Protocol
+from typing import Any, Final, Protocol, runtime_checkable
 from urllib.parse import unquote, urlparse
 
 from jenkinsapi.build import Build
@@ -54,6 +54,7 @@ class QueueItemInfo:
     stuck: bool = False
 
 
+@runtime_checkable
 class JenkinsPort(Protocol):
     def list_job_names(self) -> list[str]: ...
     def get_job_state(self, job_name: str) -> JobState: ...

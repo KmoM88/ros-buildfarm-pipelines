@@ -2,11 +2,12 @@
 
 import time
 from dataclasses import dataclass, field
-from typing import Protocol, Self
+from typing import Protocol, Self, runtime_checkable
 
 from buildfarm_tools.core.errors import DeadlineExceededError
 
 
+@runtime_checkable
 class Clock(Protocol):
     def monotonic(self) -> float: ...
     def sleep(self, seconds: float) -> None: ...

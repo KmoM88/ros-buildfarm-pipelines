@@ -8,7 +8,7 @@ import os
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from buildfarm_tools.adapters.logging_redactor import RedactingFilter
 
@@ -46,6 +46,7 @@ def _atomic_write_text(target: Path, content: str) -> Path:
     return target
 
 
+@runtime_checkable
 class ArtifactStorePort(Protocol):
     def write_json(self, path: StrPath, payload: Any, *, redactor: Redactor = None) -> Path: ...
     def read_json(self, path: StrPath) -> dict[str, Any] | None: ...
