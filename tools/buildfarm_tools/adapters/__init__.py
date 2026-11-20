@@ -24,6 +24,13 @@ from buildfarm_tools.adapters.logging_redactor import (
     RedactingFilter,
     install_redacting_filter,
 )
+from buildfarm_tools.adapters.reprepro_adapter import (
+    DEFAULT_CODENAME,
+    INCOMING_QUEUE_DIR,
+    SUITE_REPOS,
+    ContainerRepreproAdapter,
+    RepreproPort,
+)
 from buildfarm_tools.adapters.secrets_provisioner import (
     ALL_DATA_BAGS,
     LocalSecretsProvisioner,
