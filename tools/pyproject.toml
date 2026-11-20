@@ -14,6 +14,7 @@ dev = ["pytest>=8.0", "ruff>=0.6"]
 prod-baseline = "buildfarm_tools.cli.prod_baseline:main"
 farm-storage = "buildfarm_tools.cli.farm_storage:main"
 lab-ctl = "buildfarm_tools.cli.lab_ctl:main"
+chaos-runner = "buildfarm_tools.cli.chaos_runner:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
