@@ -25,7 +25,7 @@ type JobGeneratorRunner = Callable[[Ctx, Sequence[str], Mapping[str, str]], None
 DEFAULT_LOCAL_JENKINS_URL: Final = "http://jenkins:8080"
 DEFAULT_CONFIG_URL: Final = "http://repo/ros_buildfarm_config/index.yaml"
 DEFAULT_ROS_BUILDFARM_URL: Final = "git://repo/ros_buildfarm.git"
-DEFAULT_ROS_BUILDFARM_BRANCH: Final = "rossif/lyrical-pipelines-iter1"
+DEFAULT_ROS_BUILDFARM_BRANCH: Final = "rossif/lyrical-pipelines-iter2"
 PIPELINE_LIB_BARE_REPO: Final = "/var/repos/git/pipeline-library.git"
 ROS_BUILDFARM_BARE_REPO: Final = "/var/repos/git/ros_buildfarm.git"
 REPO_CONFIG_DIR: Final = "/var/repos/ros_buildfarm_config"
@@ -96,6 +96,17 @@ class BootstrapFlow:
     def _exec_sh(self, ctx: Ctx, container: str, sh: str, text: str) -> None:
         self.docker.exec_command(ctx, container, ["sh", "-ceu", sh], input_text=text)
 
+    def _validate_worktree_submodules(self) -> None:
+        if not (self.workspace_root / ".git").exists():
+            return
+        for rel in (
+            "submodules/ros_buildfarm/setup.py",
+            "submodules/ros_buildfarm_config/index.yaml",
+        ):
+            target = self.workspace_root / rel
+            if not target.is_file():
+                raise FileNotFoundError(f"Missing worktree submodule file: {target}")
+
     def _render_and_validate_configs(
         self, secrets: adp.ProvisionedSecrets, opts: BootstrapOptions
     ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -105,6 +116,7 @@ class BootstrapFlow:
         core.SafetyPolicy.validate_buildfarm_configs(raw_idx, raw_rel)
         idx_data: dict[str, Any] = _replace_gpg(raw_idx, secrets.gpg_public_key)
         rel_data: dict[str, Any] = _replace_gpg(raw_rel, secrets.gpg_public_key) | {
+            "ros_buildfarm_repository_version": DEFAULT_ROS_BUILDFARM_BRANCH,
             "pipeline_jobs": bool(opts.pipeline_jobs),
             "orchestration_mode": opts.orchestration_mode.value,
             "docker_mode": opts.docker_mode.value,
@@ -158,6 +170,7 @@ class BootstrapFlow:
         self, ctx: Ctx, secrets: adp.ProvisionedSecrets, options: BootstrapOptions = _DEFAULT_OPTS
     ) -> None:
         ctx.check()
+        self._validate_worktree_submodules()
         idx_data, rel_data = self._render_and_validate_configs(secrets, options)
         self._seed_git_repos_and_daemon(ctx)
         self._publish_rendered_configs(ctx, idx_data, rel_data)
@@ -205,6 +218,7 @@ class BootstrapFlow:
 
     def bootstrap(self, ctx: Ctx, options: BootstrapOptions = _DEFAULT_OPTS) -> Secrets:
         core.SafetyPolicy.validate_jenkins_url(self.jenkins_url, allow_mutation=True)
+        self._validate_worktree_submodules()
         secrets = self.secrets_provisioner.provision(ctx, jenkins_url=self.jenkins_url)
         idx_data, rel_data = self._render_and_validate_configs(secrets, options)
         self._seed_git_repos_and_daemon(ctx)

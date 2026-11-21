@@ -1,5 +1,6 @@
 """Ephemeral local buildfarm secrets and Chef data-bag provisioner adapter."""
 
+import errno
 import json
 import os
 import re
@@ -28,6 +29,7 @@ _BASE64_KEY_RE = re.compile(r"^[A-Za-z0-9+/=]+$")
 _GPG_UID = "ROS Buildfarm Local Lab <buildfarm@local.invalid>"
 _GPG_LOOPBACK = ("--batch", "--yes", "--pinentry-mode", "loopback", "--passphrase", "")
 _ANON_PERMS = ["Jenkins.READ", "Job.DISCOVER", "Job.READ", "View.READ"]
+_RO_ERRNOS: Final = (errno.EROFS, errno.EACCES, errno.EPERM)
 
 
 @dataclass(frozen=True)
@@ -140,13 +142,23 @@ class LocalSecretsProvisioner:
         self._redactor = redactor
 
     def _finalize(self, url: str, pw: str, chef_pw: str, pub: str, fpr: str) -> ProvisionedSecrets:
-        for d in (
-            self.secrets_dir,
-            self.data_bags_dir,
-            *(self.data_bags_dir / b for b in ALL_DATA_BAGS),
-        ):
-            _private_dir(d)
-        _write_secret_file(self.jenkins_ini_path, format_jenkins_ini(url, self.admin_username, pw))
+        if not self.secrets_dir.exists() or os.access(self.secrets_dir, os.W_OK):
+            try:
+                for d in (
+                    self.secrets_dir,
+                    self.data_bags_dir,
+                    *(self.data_bags_dir / b for b in ALL_DATA_BAGS),
+                ):
+                    _private_dir(d)
+            except OSError as err:
+                if err.errno not in _RO_ERRNOS:
+                    raise
+        ini = format_jenkins_ini(url, self.admin_username, pw)
+        try:
+            _write_secret_file(self.jenkins_ini_path, ini)
+        except OSError as err:
+            if err.errno not in _RO_ERRNOS:
+                raise
         if self._redactor is not None:
             self._redactor.register_secret(pw)
             self._redactor.register_secret(chef_pw)
@@ -205,9 +217,7 @@ class LocalSecretsProvisioner:
 
     def _read_bag(self, suffix: str) -> dict[str, Any]:
         path = self.data_bags_dir / f"ros_buildfarm_{suffix}.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        path.chmod(0o600)
-        return data
+        return json.loads(path.read_text(encoding="utf-8"))
 
     def _try_load_existing(self, jenkins_url: str) -> ProvisionedSecrets | None:
         bag_ok = all((self.data_bags_dir / b).is_dir() for b in ALL_DATA_BAGS)

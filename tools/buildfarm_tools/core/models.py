@@ -8,6 +8,9 @@ class DockerMode(StrEnum):
     BASELINE = "baseline"
     SHARED_GENERATOR = "shared-generator"
     SHARED_GENERATOR_AND_BASE = "shared-generator-and-base"
+    BUILDKIT_APT_CACHE = "buildkit-apt-cache"
+    EPHEMERAL_RUN = "ephemeral-run"
+    AMENT_BASE = "ament-base"
 
 
 class OrchestrationMode(StrEnum):
@@ -78,6 +81,10 @@ class WaveSummary:
     reconfigure_seconds: float = 0.0
     mean_build_disk_kb: float = 0.0
     controller_heap_note: str = ""
+    mean_install_deps_seconds: float = 0.0
+    post_wave_anon_volumes: int = 0
+    ephemeral_binarydeb_images: int = 0
+    ament_refresh_seconds: float = 0.0
 
 
 @dataclass(frozen=True)

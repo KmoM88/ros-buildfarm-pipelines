@@ -1,5 +1,6 @@
 """Hermetic unit tests for LocalSecretsProvisioner data-bag schemas, modes, and idempotency."""
 
+import errno
 import json
 import os
 import re
@@ -94,3 +95,42 @@ def test_provision_all_ten_data_bags_modes_gpg_signing_and_idempotency(tmp_path:
         format_jenkins_ini("http://jenkins:8080", "admin", "bad\npw")
     with pytest.raises(DeadlineExceededError):
         LocalSecretsProvisioner(tmp_path / "s").provision(DeadlineContext(deadline_monotonic=-1.0))
+
+
+def test_read_only_secrets_dir_writes_writable_jenkins_ini_and_registers_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets_dir = tmp_path / "ro_secrets"
+    ctx = DeadlineContext.from_timeout(60.0)
+    seed = LocalSecretsProvisioner(secrets_dir, jenkins_ini_path=tmp_path / "seed.ini").provision(
+        ctx
+    )
+    chef_pw = json.loads(
+        (secrets_dir / "data_bags/ros_buildfarm_jenkins_users/chef.json").read_text("utf-8")
+    )["password"]
+    orig_chmod, orig_access = Path.chmod, os.access
+
+    def _ro_chmod(self: Path, mode: int, *, follow_symlinks: bool = True) -> None:
+        if self == secrets_dir or secrets_dir in self.parents:
+            raise OSError(errno.EROFS, "Read-only file system", str(self))
+        orig_chmod(self, mode, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "chmod", _ro_chmod)
+    monkeypatch.setattr(
+        os, "access", lambda p, m: False if Path(p) == secrets_dir else orig_access(p, m)
+    )
+    writable_ini = tmp_path / "ephemeral_root/.buildfarm/jenkins.ini"
+    red = RedactingFilter()
+    loaded = LocalSecretsProvisioner(
+        secrets_dir, jenkins_ini_path=writable_ini, redactor=red
+    ).provision(ctx)
+    assert loaded.admin_password == seed.admin_password and writable_ini.is_file()
+    assert stat.S_IMODE(writable_ini.stat().st_mode) == 0o600
+    assert seed.admin_password in writable_ini.read_text("utf-8")
+    assert red.scrub(f"{seed.admin_password}:{chef_pw}") == "[REDACTED]:[REDACTED]"
+
+    monkeypatch.setattr(os, "access", orig_access)
+    red_ro_ini = RedactingFilter()
+    ro_both = LocalSecretsProvisioner(secrets_dir, redactor=red_ro_ini).provision(ctx)
+    assert ro_both.admin_password == seed.admin_password
+    assert red_ro_ini.scrub(f"{seed.admin_password}:{chef_pw}") == "[REDACTED]:[REDACTED]"

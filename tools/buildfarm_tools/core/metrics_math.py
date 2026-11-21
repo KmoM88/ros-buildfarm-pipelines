@@ -5,7 +5,15 @@ from statistics import fmean, median
 
 from buildfarm_tools.core.models import BuildRecord, ChaosScenarioResult, DockerMode, WaveSummary
 
-_CATEGORIES = ("docker_build_1", "task_gen", "docker_build_2", "compile", "publish_import")
+_CATEGORIES = (
+    "docker_build_1",
+    "task_gen",
+    "docker_build_2",
+    "install_deps",
+    "compile",
+    "publish_import",
+)
+_INSTALL_KEYS = ("install binarydeb build-depends", "install build-depends", "install_deps")
 _TASK_KEYS = ("binarydeb task", "sourcedeb task", "task gen")
 _COMPILE_KEYS = ("run dockerfile", "compile", "dpkg-buildpackage", "build package")
 _PUBLISH_KEYS = ("publish", "upload", "import", "rsync", "sync")
@@ -17,6 +25,8 @@ def _classify_section(name: str) -> str | None:
         return "docker_build_2"
     if low.startswith("build dockerfile"):
         return "docker_build_1"
+    if any(k in low for k in _INSTALL_KEYS):
+        return "install_deps"
     if low == "generate dockerfile" or any(k in low for k in _TASK_KEYS):
         return "task_gen"
     if any(k in low for k in _COMPILE_KEYS):
@@ -55,6 +65,9 @@ def summarize_wave(
     reconfigure_seconds: float = 0.0,
     controller_heap_note: str = "",
     wall_clock_seconds: float | None = None,
+    post_wave_anon_volumes: int = 0,
+    ephemeral_binarydeb_images: int = 0,
+    ament_refresh_seconds: float = 0.0,
 ) -> WaveSummary:
     timed = [r for r in records if r.started_at_epoch > 0.0]
     if wall_clock_seconds is not None:
@@ -81,6 +94,10 @@ def summarize_wave(
         reconfigure_seconds=reconfigure_seconds,
         mean_build_disk_kb=avg([max(0.0, r.disk_kb) for r in records]),
         controller_heap_note=controller_heap_note,
+        mean_install_deps_seconds=avg(totals["install_deps"]),
+        post_wave_anon_volumes=post_wave_anon_volumes,
+        ephemeral_binarydeb_images=ephemeral_binarydeb_images,
+        ament_refresh_seconds=ament_refresh_seconds,
     )
 
 

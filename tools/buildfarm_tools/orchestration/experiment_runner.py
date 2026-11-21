@@ -25,6 +25,14 @@ SYNC_TESTING_JOB = "Lrel_sync-packages-to-testing_resolute_amd64"
 DEFAULT_BASE_OVERRIDE = "registry:5000/ros-buildfarm/binarydeb-base-lyrical-amd64"
 _REV_TRIG = core.OrchestrationMode.REVERSE_TRIGGER
 _WAVE_ORCH = core.OrchestrationMode.WAVE_ORCHESTRATOR
+_PREBAKED_MODES = frozenset(
+    {
+        core.DockerMode.SHARED_GENERATOR_AND_BASE,
+        core.DockerMode.BUILDKIT_APT_CACHE,
+        core.DockerMode.EPHEMERAL_RUN,
+        core.DockerMode.AMENT_BASE,
+    }
+)
 
 
 def _matches_pkg(job: str, prefix: str, pkg: str) -> bool:
@@ -52,7 +60,7 @@ class ExperimentConfig:
         return self.label or (mode_lbl if self.pipeline_jobs else "freestyle")
 
     def to_bootstrap_options(self) -> bf.BootstrapOptions:
-        pre = self.pipeline_jobs and self.docker_mode == core.DockerMode.SHARED_GENERATOR_AND_BASE
+        pre = self.pipeline_jobs and self.docker_mode in _PREBAKED_MODES
         dm = self.docker_mode if self.pipeline_jobs else core.DockerMode.BASELINE
         ovr = DEFAULT_BASE_OVERRIDE if pre else None
         return bf.BootstrapOptions(self.pipeline_jobs, self.orchestration_mode, dm, ovr, pre)
@@ -77,7 +85,9 @@ class ExperimentRunner:
 
     def _export_completed(self, jobs: OptJobs = None, base: IntMap | None = None) -> RecList:
         out: RecList = []
-        for j in sorted(self.jenkins.list_job_names()) if jobs is None else jobs:
+        live = sorted(self.jenkins.list_job_names())
+        live_set = set(live)
+        for j in live if jobs is None else (name for name in jobs if name in live_set):
             for n in sorted(self.jenkins.get_recent_build_numbers(j, None)):
                 if n <= (base or {}).get(j, 0):
                     continue
@@ -105,7 +115,9 @@ class ExperimentRunner:
         self._wait_settled(ctx, tracked or (job,), (job,), {job: prev})
         return self.jenkins.get_job_state(job).last_build_number or 0
 
-    def _prepare_and_launch(self, ctx: Ctx, cfg: ExperimentConfig) -> tuple[WaveSpec, float, float]:
+    def _prepare_and_launch(
+        self, ctx: Ctx, cfg: ExperimentConfig
+    ) -> tuple[WaveSpec, float, float, int]:
         self.storage.wait_for_repo_jobs_idle(ctx)
         self._export_completed()
         self.storage.enforce_watermarks(ctx)
@@ -129,15 +141,16 @@ class ExperimentRunner:
         src = [n for p in cfg.package_names for n in jobs if _matches_pkg(n, "Lsrc_uR__", p)]
         bins = [n for p in cfg.package_names for n in jobs if _matches_pkg(n, "Lbin_uR64__", p)]
         base = {j: (self.jenkins.get_job_state(j).last_build_number or 0) for j in jobs}
+        pre_anon = self.docker.count_agent_anonymous_volumes(ctx)
         t_wave, use_w = ctx.clock.monotonic(), cfg.orchestration_mode == _WAVE_ORCH
         for job in (PIPELINE_WAVE_JOB,) if use_w else (src or (TRIGGER_JOBS_JOB,)):
             self.jenkins.invoke_job(job)
-        return (src, bins, base), reconfig_s, t_wave
+        return (src, bins, base), reconfig_s, t_wave, pre_anon
 
     def _drain_and_verify(self, ctx: Ctx, cfg: ExperimentConfig, w: WaveSpec) -> DrainRes:
         src, bins, base = w
         is_wave = cfg.orchestration_mode == _WAVE_ORCH
-        extra = (PIPELINE_WAVE_JOB,) if is_wave else ()
+        extra = (PIPELINE_WAVE_JOB, PREPARE_BASE_IMAGES_JOB) if is_wave else ()
         self._wait_settled(ctx, (*src, *bins, *sm.REPO_MUTATION_JOBS, *extra), bins, base)
         self.storage.wait_for_repo_jobs_idle(ctx)
         recs = self._export_completed((*src, *bins), base)
@@ -154,8 +167,8 @@ class ExperimentRunner:
         return recs, bin_rec, sum(bool(d & both) for d in debs)
 
     def _run_chaos(self, ctx: Ctx, sc: core.ScenarioId, cfg: ExperimentConfig) -> ChaosRes:
-        (src, bins, base), _, _ = self._prepare_and_launch(ctx, cfg)
-        all_jobs = (*src, *bins, *sm.REPO_MUTATION_JOBS, PIPELINE_WAVE_JOB)
+        (src, bins, base), _, _, _ = self._prepare_and_launch(ctx, cfg)
+        all_jobs = (*src, *bins, *sm.REPO_MUTATION_JOBS, PIPELINE_WAVE_JOB, PREPARE_BASE_IMAGES_JOB)
         bin_set, idle = set(bins), 0
         while True:
             ctx.check()
@@ -207,14 +220,30 @@ class ExperimentRunner:
         return res
 
     def run_s1(self, ctx: Ctx, cfg: ExperimentConfig) -> core.WaveSummary:
-        wave, reconfig_s, t0 = self._prepare_and_launch(ctx, cfg)
+        wave, reconfig_s, t0, pre_anon = self._prepare_and_launch(ctx, cfg)
         all_rec, bin_rec, apt_ok = self._drain_and_verify(ctx, cfg, wave)
         wall_s = max(0.0, ctx.clock.monotonic() - t0)
+        prep_recs = self._export_completed((PREPARE_BASE_IMAGES_JOB,), wave[2])
+        post_anon = self.docker.count_agent_anonymous_volumes(ctx)
+        eph_imgs = self.docker.count_agent_ephemeral_binarydeb_images(ctx)
         if apt_ok != len(cfg.package_names):
             raise core.StorageIntegrityError(f"Missing APT debs: {apt_ok}/{len(cfg.package_names)}")
         dm = cfg.docker_mode if cfg.pipeline_jobs else core.DockerMode.BASELINE
-        kw = {"reconfigure_seconds": reconfig_s, "wall_clock_seconds": wall_s}
-        summary = core.summarize_wave(bin_rec or all_rec, cfg.resolved_label(), dm, **kw)
+        ament_s = (
+            sum(max(0.0, r.duration_seconds) for r in prep_recs if r.status.upper() == "SUCCESS")
+            if dm == core.DockerMode.AMENT_BASE
+            else 0.0
+        )
+        summary = core.summarize_wave(
+            bin_rec or all_rec,
+            cfg.resolved_label(),
+            dm,
+            reconfigure_seconds=reconfig_s,
+            wall_clock_seconds=wall_s,
+            post_wave_anon_volumes=max(0, post_anon - pre_anon),
+            ephemeral_binarydeb_images=eph_imgs,
+            ament_refresh_seconds=ament_s,
+        )
         self.artifact_store.append_jsonl(WAVES_ARTIFACT, summary)
         return summary
 
