@@ -122,3 +122,18 @@ def test_iter2_docker_modes_install_deps_and_wave_summary_jsonl_roundtrip(tmp_pa
     assert loaded[0].mean_install_deps_seconds == 0.0 and loaded[0].ament_refresh_seconds == 0.0
     assert loaded[0].post_wave_anon_volumes == 0 and loaded[0].ephemeral_binarydeb_images == 0
     assert loaded[1] == w_iter2
+
+    assert (core.ITER1_B1_MAKESPAN_S, core.ITER1_B10_MAKESPAN_S) == (2709.9, 1816.3)
+    w_b10 = core.WaveSummary(
+        "B10", core.DockerMode.SHARED_GENERATOR_AND_BASE, 13, 13, 1816.3, 0.0, 28.1, 49.2, 49.9
+    )
+    w_d2 = core.WaveSummary(
+        "D2", core.DockerMode.EPHEMERAL_RUN, 13, 13, 1453.04, 0.0, 27.0, 0.0, 49.0, 0.0, 0.0, 0.0,
+        "", 12.5, 0, 0, 0.0,
+    )
+    iter2_md = core.format_iter2_comparison_table((w_b10, w_d2))
+    assert "| vs B10 (%) | vs B1 (%) | Task Gen (s) | Docker Build #2 (s) |" in iter2_md
+    assert "| Install Deps (s) | Compile (s) | Ament Refresh (s) | Anon Vols |" in iter2_md
+    assert "| B10 | shared-generator-and-base | 13/13 | 1816.3 | +0.0% | +33.0% |" in iter2_md
+    assert "| D2 | ephemeral-run | 13/13 | 1453.0 | +20.0% | +46.4% | 27.0 | 0.0 |" in iter2_md
+    assert "| 12.5 | 49.0 | 0.0 | 0 | 0 |" in iter2_md
