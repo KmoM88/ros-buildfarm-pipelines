@@ -69,12 +69,14 @@ def test_option1a_pipeline_and_clean_slice_templates(tmp_path: Path) -> None:
             d.mkdir(parents=True)
         (tmp / 'r.ini').write_text(f'[ubuntu_building]\\nrepository_path: {{bld}}\\n[ubuntu_testing]\\nrepository_path: {{tst}}\\n')
         shim = bin_dir / 'reprepro'
-        shim.write_text(f'#!/bin/sh\\necho "$*" >> {{log}}\\nif [ "$FAIL_LOCK" = "1" ]; then echo "Error: lock" >&2; exit 2; fi\\nif echo "$*" | grep -q "{{tst}}"; then echo "Not removed as not found: x" >&2; exit 254; fi\\n')
+        shim.write_text(f'#!/bin/sh\\necho "$*" >> {{log}}\\nif [ "$FAIL_LOCK" = "1" ]; then echo "Error: lock" >&2; exit 2; fi\\nif [ "$MIXED_ERR" = "1" ]; then echo "Not removed as not found: x" >&2; echo "ERROR: gpg signing failed" >&2; exit 255; fi\\nif echo "$*" | grep -q "{{tst}}"; then echo "Not removed as not found: x" >&2; exit 254; fi\\n')
         shim.chmod(0o755)
         env = {{'PATH': f'{{bin_dir}}:/usr/bin:/bin', 'REPREPRO_UPDATER_INI': str(tmp / 'r.ini')}}
         subprocess.run(['bash', '-c', cmd], env=env, check=True)
         assert log.read_text().splitlines() == [f'-b {{r}} --waitforlock 60 removesrc resolute ros-lyrical-ament-package ros-lyrical-rclcpp' for r in (bld, tst)]
-        assert sorted(p.name for p in (bld / 'queue/resolute').iterdir()) == ['Rbin_uR64_keep'] and subprocess.run(['bash', '-c', cmd], env=env | {{'FAIL_LOCK': '1'}}).returncode == 2
+        assert sorted(p.name for p in (bld / 'queue/resolute').iterdir()) == ['Rbin_uR64_keep']
+        assert subprocess.run(['bash', '-c', cmd], env=env | {{'FAIL_LOCK': '1'}}).returncode == 2
+        assert subprocess.run(['bash', '-c', cmd], env=env | {{'MIXED_ERR': '1'}}).returncode == 255
         """
     )
 
