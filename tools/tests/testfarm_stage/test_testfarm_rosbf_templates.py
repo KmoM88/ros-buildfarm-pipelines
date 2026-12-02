@@ -63,7 +63,7 @@ def test_option1a_pipeline_and_clean_slice_templates(tmp_path: Path) -> None:
         c_root = ET.fromstring(c_xml); cmd = c_root.findtext('.//hudson.tasks.Shell/command') or ''
         assert c_root.tag == 'project' and c_root.findtext('assignedNode') == 'building_repository' and c_root.findtext('concurrentBuild') == 'false'
         assert all(b not in c_raw and b not in c_xml for b in ('clearvanished', 'deleteunreferenced', 'TimerTrigger', 'Mailer', 'recipients'))
-        assert all(t in cmd for t in ('# BEGIN SECTION: Clean slice packages from building and testing', '--waitforlock 60 removesrc', '/home/jenkins-agent/.buildfarm/reprepro-updater.ini'))
+        assert all(t in cmd for t in ('# BEGIN SECTION: Clean slice packages from building and testing', '--waitforlock 60 removesrcs', '/home/jenkins-agent/.buildfarm/reprepro-updater.ini'))
         tmp = Path({str(tmp_path)!r}); bld, tst, bin_dir, log = tmp / 'building', tmp / 'testing', tmp / 'bin', tmp / 'calls.log'
         for d in (bld / 'queue/resolute/Lsrc_poc_pipe_x', bld / 'queue/resolute/Lbin_poc_fs_y', bld / 'queue/resolute/Lrel_poc_z', bld / 'queue/resolute/Rbin_uR64_keep', tst, bin_dir):
             d.mkdir(parents=True)
@@ -73,7 +73,7 @@ def test_option1a_pipeline_and_clean_slice_templates(tmp_path: Path) -> None:
         shim.chmod(0o755)
         env = {{'PATH': f'{{bin_dir}}:/usr/bin:/bin', 'REPREPRO_UPDATER_INI': str(tmp / 'r.ini')}}
         subprocess.run(['bash', '-c', cmd], env=env, check=True)
-        assert log.read_text().splitlines() == [f'-b {{r}} --waitforlock 60 removesrc resolute ros-lyrical-ament-package ros-lyrical-rclcpp' for r in (bld, tst)]
+        assert log.read_text().splitlines() == [f'-b {{r}} --waitforlock 60 removesrcs resolute ros-lyrical-ament-package ros-lyrical-rclcpp' for r in (bld, tst)]
         assert sorted(p.name for p in (bld / 'queue/resolute').iterdir()) == ['Rbin_uR64_keep']
         assert subprocess.run(['bash', '-c', cmd], env=env | {{'FAIL_LOCK': '1'}}).returncode == 2
         assert subprocess.run(['bash', '-c', cmd], env=env | {{'MIXED_ERR': '1'}}).returncode == 255
