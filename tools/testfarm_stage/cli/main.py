@@ -43,9 +43,12 @@ def build_parser() -> argparse.ArgumentParser:
         sub_p.add_argument(flg, action="store_true")
     sd.add_argument("--ros-buildfarm-dir", type=Path, default=st_adp.DEFAULT_TESTFARM_ROSBF_DIR)
     sd.add_argument("--config-dir", type=Path, default=st_adp.DEFAULT_TESTFARM_CONFIG_DIR)
-    for c, s in (("run-s1", 10.0), ("clean-apt", 5.0)):
-        sub.add_parser(c).add_argument("--poll-seconds", type=float, default=s)
+    s1 = sub.add_parser("run-s1")
+    s1.add_argument("--topology", choices=_TOPOLOGIES, default="both")
+    s1.add_argument("--poll-seconds", type=float, default=10.0)
+    sub.add_parser("clean-apt").add_argument("--poll-seconds", type=float, default=5.0)
     ss2 = sub.add_parser("monitor-s2")
+    ss2.add_argument("--topology", choices=("poc_fs", "poc_pipe"), default="poc_pipe")
     ss2.add_argument("--target-wave", choices=_WAVES, default="binary-wave-3")
     for flg in ("--no-trigger", "--no-clean"):
         ss2.add_argument(flg, action="store_true")
@@ -122,9 +125,13 @@ def main(
         return 0
     poll_s = getattr(args, "poll_seconds", 5.0)
     if cmd == "run-s1":
-        orch.run_s1(ctx, jk, poll_seconds=poll_s, **io_kw)
+        orch.run_s1(ctx, jk, topology=topo, poll_seconds=poll_s, **io_kw)
     elif cmd == "monitor-s2":
-        s2_kw = {"target_wave": args.target_wave, "trigger_wave": not args.no_trigger}
+        s2_kw = {
+            "topology": topo,
+            "target_wave": args.target_wave,
+            "trigger_wave": not args.no_trigger,
+        }
         cln = not args.no_clean
         orch.monitor_s2(ctx, jk, clean_before_trigger=cln, poll_seconds=poll_s, **s2_kw, **io_kw)
     elif cmd == "clean-apt":

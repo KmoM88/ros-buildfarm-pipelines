@@ -137,28 +137,39 @@ def run_s1(
     ctx: bc.DeadlineContext,
     jenkins: adp.JenkinsPort,
     *,
+    topology: tc.TopologySelection = tc.TopologySelection.BOTH,
     jenkins_url: str = tc.CANONICAL_TESTFARM_JENKINS_URL,
     poll_seconds: float = 10.0,
     artifact_store: adp.ArtifactStorePort | None = None,
     output_fn: Callable[[str], None] = print,
-) -> tuple[tc.StageWaveSummary, tc.StageWaveSummary]:
+) -> tuple[tc.StageWaveSummary, ...]:
     if poll_seconds <= 0:
         raise ValueError(f"poll_seconds must be > 0, got {poll_seconds}")
+    mode = tc.TopologySelection(topology)
+    modes = (
+        (tc.TopologySelection.POC_FS, tc.TopologySelection.POC_PIPE)
+        if mode is tc.TopologySelection.BOTH
+        else (mode,)
+    )
     kw = {"jenkins_url": jenkins_url, "poll_seconds": poll_seconds, "output_fn": output_fn}
-    clean_slice_apt(ctx, jenkins, **kw)
-    fs_sum, fs_recs = _run_campaign(ctx, jenkins, tc.TopologySelection.POC_FS, **kw)
-    clean_slice_apt(ctx, jenkins, **kw)
-    pp_sum, pp_recs = _run_campaign(ctx, jenkins, tc.TopologySelection.POC_PIPE, **kw)
+    sums: list[tc.StageWaveSummary] = []
+    recs: list[bc.BuildRecord] = []
+    for m in modes:
+        clean_slice_apt(ctx, jenkins, **kw)
+        s, r = _run_campaign(ctx, jenkins, m, **kw)
+        sums.append(s)
+        recs.extend(r)
     if artifact_store is not None:
-        [artifact_store.append_jsonl("s1_waves.jsonl", s) for s in (fs_sum, pp_sum)]
-        [artifact_store.append_jsonl("s1_builds.jsonl", r) for r in (*fs_recs, *pp_recs)]
-    return fs_sum, pp_sum
+        [artifact_store.append_jsonl("s1_waves.jsonl", s) for s in sums]
+        [artifact_store.append_jsonl("s1_builds.jsonl", r) for r in recs]
+    return tuple(sums)
 
 
 def monitor_s2(
     ctx: bc.DeadlineContext,
     jenkins: adp.JenkinsPort,
     *,
+    topology: tc.TopologySelection = tc.TopologySelection.POC_PIPE,
     target_wave: str = "binary-wave-3",
     trigger_wave: bool = True,
     clean_before_trigger: bool = True,
@@ -167,20 +178,23 @@ def monitor_s2(
     artifact_store: adp.ArtifactStorePort | None = None,
     output_fn: Callable[[str], None] = print,
 ) -> tc.RebootSurvivalResult:
+    mode = tc.TopologySelection(topology)
+    if mode is tc.TopologySelection.BOTH:
+        raise ValueError("monitor_s2 requires a single topology ('poc_fs' or 'poc_pipe')")
     if poll_seconds <= 0 or target_wave not in {"sourcedeb", "binary-wave-3"}:
         raise ValueError(f"Invalid monitor_s2 args: poll={poll_seconds}, wave={target_wave!r}")
-    pp_m = tc.TopologySelection.POC_PIPE
-    all_j = tc.expected_poc_job_names(pp_m, include_clean_job=False)
+    all_j = tc.expected_poc_job_names(mode, include_clean_job=False)
     src_j, bin_j, sync_j, trig_j = all_j[:13], all_j[13:26], all_j[27], all_j[28]
-    w3_j = tuple(f"Lbin_poc_pipe_uR64__{p}__ubuntu_resolute_amd64__binary" for p in WAVE_3_PKGS)
+    w3_j = tuple(f"Lbin_{mode.value}_uR64__{p}__ubuntu_resolute_amd64__binary" for p in WAVE_3_PKGS)
     targets, pkg_j = (src_j if target_wave == "sourcedeb" else w3_j), (*src_j, *bin_j)
     kw = {"jenkins_url": jenkins_url, "poll_seconds": poll_seconds, "output_fn": output_fn}
     (clean_slice_apt(ctx, jenkins, **kw) if trigger_wave and clean_before_trigger else None)
     base = _baselines(ctx, jenkins, all_j, None if trigger_wave else (trig_j, sync_j))
-    for v in tc.expected_poc_view_names(pp_m):
-        output_fn(f"S2 poc_pipe view {v}: {tc.format_view_url(jenkins_url, v)}")
+    for v in tc.expected_poc_view_names(mode):
+        output_fn(f"S2 {mode.value} view {v}: {tc.format_view_url(jenkins_url, v)}")
     if trigger_wave:
-        (ctx.check(), jenkins.invoke_job(trig_j))
+        tp = {"args": "--missing-only"} if mode is tc.TopologySelection.POC_FS else None
+        (ctx.check(), jenkins.invoke_job(trig_j, params=tp))
         output_fn(f"Triggered {trig_j}: {tc.format_job_url(jenkins_url, trig_j)}")
     while True:
         ctx.check()
@@ -194,7 +208,7 @@ def monitor_s2(
     urls = {j: tc.format_build_url(jenkins_url, j, n) for j, n in in_fl.items()}
     [output_fn(f"In-flight ({target_wave}) {j}: {u}") for j, u in urls.items()]
     output_fn(f"READY FOR COORDINATED JENKINS RESTART ({len(in_fl)} builds in-flight)")
-    snap = {"topology": pp_m.value, "wave": target_wave, "in_flight": in_fl, "urls": urls}
+    snap = {"topology": mode.value, "wave": target_wave, "in_flight": in_fl, "urls": urls}
     (artifact_store.write_json("s2_pre_reboot_snapshot.json", snap) if artifact_store else None)
     down_s, quiet_s, obs_quiet = 0.0, 0.0, False
     dt = lambda t: (ctx.sleep(poll_seconds), max(0.0, ctx.clock.monotonic() - t))[1]
@@ -208,7 +222,7 @@ def monitor_s2(
             continue
         obs_quiet = obs_quiet or quieting
         trig_ok = (states[trig_j].last_build_number or 0) > base[trig_j] or not trigger_wave
-        if trig_ok and not busy:
+        if not quieting and trig_ok and not busy:
             break
         quiet_s += dt(ctx.clock.monotonic()) * quieting
     ctx.check()
@@ -222,10 +236,14 @@ def monitor_s2(
                 resumed += int(r.resumed_after_restart or RESUME_MARKER in c)
     ok_b, sync_ok = _ok_count(jenkins, bin_j, base), _ok_count(jenkins, (sync_j,), base) >= 1
     tail = (survived, resumed, ok_b, down_s, obs_quiet, quiet_s, sync_ok)
-    res = tc.RebootSurvivalResult(pp_m.value, target_wave, tuple(in_fl), *tail)
+    res = tc.RebootSurvivalResult(mode.value, target_wave, tuple(in_fl), *tail)
     if artifact_store is not None:
         artifact_store.append_jsonl("s2_reboot_results.jsonl", res)
         [artifact_store.append_jsonl("s2_builds.jsonl", r) for r in recs]
-    if ok_b < len(bin_j) or not sync_ok:
+    output_fn(
+        f"S2 {mode.value} settled: survived={survived}/{len(in_fl)}, "
+        f"resumed={resumed}, bin={ok_b}/{len(bin_j)}, sync={sync_ok}"
+    )
+    if mode is tc.TopologySelection.POC_PIPE and (ok_b < len(bin_j) or not sync_ok):
         raise bc.JenkinsOperationError(f"S2 incomplete: bin={ok_b}/{len(bin_j)}, sync={sync_ok}")
     return res

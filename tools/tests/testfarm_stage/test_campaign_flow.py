@@ -116,3 +116,82 @@ def test_monitor_s2_wave3_reboot_503_quiet_down_and_resume() -> None:
     r2 = to.monitor_s2(ctx2, jk2, trigger_wave=False, poll_seconds=5.0, output_fn=lambda _: None)
     assert (r2.in_flight_survived, r2.queued_or_downstream_completed) == (3, 13)
     assert r2.sync_succeeded is True and "jenkins.list_job_names" not in jk2.events
+
+
+def test_single_topology_s1_and_poc_fs_s2_reboot_control() -> None:
+    jobs = [*tc.expected_poc_job_names(tc.TopologySelection.POC_FS), NON_POC]
+    fs_src, fs_bins, fs_imp, fs_sync, fs_trig = jobs[:13], jobs[13:26], jobs[26], jobs[27], jobs[28]
+    fs_w3 = tuple(f"Lbin_poc_fs_uR64__{p}__ubuntu_resolute_amd64__binary" for p in W3)
+
+    def _s1_tick(_s: float) -> None:
+        if jk1.jobs[CLEAN].queued:
+            _done(jk1, CLEAN, 2.0)
+        elif jk1.jobs[fs_trig].queued:
+            _done(jk1, fs_trig, 4.0)
+            [_done(jk1, j, 15.0, FS_SRC_S) for j in fs_src]
+            [_done(jk1, j, 40.0, FS_BIN_S) for j in fs_bins]
+            _done(jk1, fs_imp, 2.0)
+        elif jk1.jobs[fs_sync].queued:
+            _done(jk1, fs_sync, 3.0)
+
+    jk1, store1 = FakeJenkinsAdapter(jobs=jobs), FakeArtifactStore()
+    (fs_only,) = to.run_s1(
+        bc.DeadlineContext.from_timeout(300.0, FakeClock(on_sleep=_s1_tick)),
+        jk1,
+        topology=tc.TopologySelection.POC_FS,
+        poll_seconds=5.0,
+        artifact_store=store1,
+        output_fn=lambda _: None,
+    )
+    assert (fs_only.topology, fs_only.succeeded_count) == ("poc_fs", 13)
+    assert len(store1.read_jsonl("s1_waves.jsonl")) == 1
+
+    phase, tick, store2 = "init", 0, FakeArtifactStore()
+
+    def _s2_tick(_s: float) -> None:
+        nonlocal phase, tick
+        if jk2.jobs[CLEAN].queued:
+            _done(jk2, CLEAN, 2.0)
+        elif phase == "init" and jk2.jobs[fs_trig].queued:
+            _done(jk2, fs_trig, 3.0)
+            [_done(jk2, j, 15.0) for j in (*fs_src, *fs_bins[:3])]
+            [jk2.set_job_state(j, running=True, last_build_number=1) for j in fs_w3]
+            phase = "reboot"
+        elif phase == "reboot":
+            tick += 1
+            if tick == 1:
+                jk2.error = bc.JenkinsEndpointBlockedError("HTTP 503")
+            elif tick == 2:
+                jk2.error, jk2.quieting_down = None, True
+                [_done(jk2, j, 20.0, ok=False) for j in fs_w3]
+            else:
+                jk2.quieting_down, phase = False, "done"
+
+    jk2 = FakeJenkinsAdapter(jobs=jobs)
+    res = to.monitor_s2(
+        bc.DeadlineContext.from_timeout(300.0, FakeClock(on_sleep=_s2_tick)),
+        jk2,
+        topology=tc.TopologySelection.POC_FS,
+        poll_seconds=10.0,
+        artifact_store=store2,
+        output_fn=lambda _: None,
+    )
+    assert ("invoke_job", fs_trig, {"args": "--missing-only"}) in jk2.calls
+    assert (res.topology, res.in_flight_survived, res.resumed_after_restart_count) == (
+        "poc_fs",
+        0,
+        0,
+    )
+    assert (
+        res.queued_or_downstream_completed,
+        res.observed_start_quiet_mode,
+        res.sync_succeeded,
+    ) == (
+        3,
+        True,
+        False,
+    )
+    assert (
+        res.quiet_down_seconds == approx(10.0)
+        and len(store2.read_jsonl("s2_reboot_results.jsonl")) == 1
+    )
