@@ -11,6 +11,7 @@ _BASIC_AUTH_URL_RE = re.compile(r"(https?://[^:@/\s\"']+:)(?!\[REDACTED\]@)[^@/\
 _KV_SECRET_RE = re.compile(
     r"(?i)\b([a-z0-9_]*(?:token|password|secret)[a-z0-9_]*=)(?:'[^'\\]*'|\"[^\"\\]*\"|[^\s'\"\\&,;]+)"
 )
+_NON_SECRET_LITERALS = frozenset({"true", "false", "null", "none", "yes", "no"})
 
 
 class RedactingFilter(logging.Filter):
@@ -20,7 +21,12 @@ class RedactingFilter(logging.Filter):
 
     def register_secret(self, secret: str) -> None:
         cleaned = secret.strip()
-        if len(cleaned) >= 4 and cleaned != "[REDACTED]" and cleaned not in self._secrets:
+        if (
+            len(cleaned) >= 4
+            and cleaned.lower() not in _NON_SECRET_LITERALS
+            and cleaned != "[REDACTED]"
+            and cleaned not in self._secrets
+        ):
             self._secrets = sorted((*self._secrets, cleaned), key=len, reverse=True)
 
     def scrub(self, text: str) -> str:

@@ -43,8 +43,12 @@ def test_load_env_file_and_redacting_filter(
     assert load(allow_workspace_fallback=True, environ=fb_env) == fake_default
     assert fb_env["FALLBACK_SECRET"] == "fallback-tok-999"
 
-    for s in ("tok-short", "tok-short-extended-999"):
+    for s in ("tok-short", "tok-short-extended-999", "true", "FALSE", "null", "None"):
         redactor.register_secret(s)
+    assert (
+        redactor.scrub('{"ok": true, "bad": false, "x": null}')
+        == '{"ok": true, "bad": false, "x": null}'
+    )
     logger = logging.getLogger("buildfarm_tools.test_redactor")
     install_redacting_filter(logger, redactor)
     pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----"
