@@ -64,6 +64,7 @@ class BuildRecord:
     package_version: str | None = None
     sections: tuple[SectionTiming, ...] = ()
     disk_kb: float = 0.0
+    resumed_after_restart: bool = False
 
 
 @dataclass(frozen=True)

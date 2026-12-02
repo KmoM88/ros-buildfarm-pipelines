@@ -17,10 +17,11 @@ lab-ctl = "buildfarm_tools.cli.lab_ctl:main"
 chaos-runner = "buildfarm_tools.cli.chaos_runner:main"
 metrics-report = "buildfarm_tools.cli.metrics_report:main"
 testfarm-ctl = "buildfarm_tools.cli.testfarm_ctl:main"
+testfarm-stage = "testfarm_stage.cli.main:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["buildfarm_tools*"]
+include = ["buildfarm_tools*", "testfarm_stage*"]
 
 [tool.pytest.ini_options]
 pythonpath = [".", "tests"]

@@ -62,6 +62,19 @@ def test_fake_jenkins_adapter_satisfies_protocol_and_mutation_contracts() -> Non
 
     jenkins.create_or_update_job("pkg", "<project/>")
     jenkins.add_build(core.BuildRecord("pkg", 2, "SUCCESS", 4.0))
+    assert jenkins.get_job_config("pkg") == "<project/>"
+    assert jenkins.get_build_console("pkg", 2) == ""
+    jenkins.consoles[("pkg", 2)] = "Resuming build after Jenkins restart\n"
+    assert "Resuming build" in jenkins.get_build_console("pkg", 2)
+    assert "jenkins.get_job_config:pkg" in events and "jenkins.get_build_console:pkg#2" in events
+    with pytest.raises(ValueError, match="build_number"):
+        jenkins.get_build_console("pkg", 0)
+    for bad_op in (
+        lambda: jenkins.get_job_config("missing"),
+        lambda: jenkins.get_build_console("pkg", 99),
+    ):
+        with pytest.raises(core.JenkinsOperationError):
+            bad_op()
     assert jenkins.list_job_names() == ["Lbin_uR64__rcl", "pkg"]
     assert jenkins.get_recent_build_numbers("pkg") == [2]
     jenkins.quiet_down()

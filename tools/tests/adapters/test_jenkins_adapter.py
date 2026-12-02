@@ -60,6 +60,7 @@ def test_guarded_requester_triple_readonly_layers_503_and_local_post(
         lambda: ro.post_url(f"{base}/api/python"),
         lambda: ro.post_and_confirm_status(f"{base}/quietDown", data=""),
         lambda: ro.post_xml_and_confirm_status(f"{base}/createItem", data="<project/>"),
+        lambda: ro.post_xml_and_confirm_status(f"{base}/createView", data="<listView/>"),
     ):
         with pytest.raises(SafetyViolationError):
             post_call()
@@ -75,6 +76,8 @@ def test_guarded_requester_triple_readonly_layers_503_and_local_post(
         "/job/foo/buildWithParameters",
         "/quietDown",
         "/cancelQuietDown",
+        "/createView",
+        "/createView?name=Lsrc_poc_fs_uR",
         "/job/foo/1/doDelete",
         "/scriptText",
         "/safeRestart",

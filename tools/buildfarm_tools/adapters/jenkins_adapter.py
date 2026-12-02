@@ -29,8 +29,8 @@ MUTATING_JENKINS_PATH_SEGMENTS: Final[frozenset[str]] = frozenset(
     {
         *("build", "buildwithparameters", "polling", "quietdown", "cancelquietdown", "dodelete"),
         *("dowipeoutworkspace", "disable", "enable", "restart", "saferestart", "exit", "safeexit"),
-        *("reload", "createitem", "script", "scripttext", "stop", "term", "kill", "configsubmit"),
-        "cancelitem",
+        *("reload", "createitem", "createview", "script", "scripttext", "stop", "term", "kill"),
+        *("configsubmit", "cancelitem"),
     }
 )
 
@@ -71,7 +71,9 @@ class JenkinsPort(Protocol):
     def list_job_names(self) -> list[str]: ...
     def get_controller_inventory(self) -> ControllerInventory: ...
     def get_job_state(self, job_name: str) -> JobState: ...
+    def get_job_config(self, job_name: str) -> str: ...
     def get_build_record(self, job_name: str, build_number: int) -> BuildRecord: ...
+    def get_build_console(self, job_name: str, build_number: int) -> str: ...
     def get_recent_build_numbers(self, job_name: str, limit: int | None = 10) -> list[int]: ...
     def get_queue_items(self) -> list[QueueItemInfo]: ...
     def is_quieting_down(self) -> bool: ...
@@ -320,6 +322,24 @@ class JenkinsApiAdapter:
             last_build_number=last_num,
         )
 
+    def get_job_config(self, job_name: str) -> str:
+        url = f"{self._job_url(job_name)}/config.xml"
+        with self._guard():
+            resp = self.requester.get_and_confirm_status(url, valid=[200, 404])
+        if resp.status_code == 404:
+            raise JenkinsOperationError(f"Unknown Jenkins job: {job_name}")
+        return str(resp.text)
+
+    def get_build_console(self, job_name: str, build_number: int) -> str:
+        if build_number < 1:
+            raise ValueError(f"build_number must be >= 1, got {build_number}")
+        url = f"{self._job_url(job_name)}/{build_number}/consoleText"
+        with self._guard():
+            resp = self.requester.get_and_confirm_status(url, valid=[200, 404])
+        if resp.status_code == 404:
+            raise JenkinsOperationError(f"Unknown build {job_name}#{build_number}")
+        return str(resp.text)
+
     def get_recent_build_numbers(self, job_name: str, limit: int | None = 10) -> list[int]:
         if limit is not None and limit < 0:
             raise ValueError(f"limit must be >= 0, got {limit}")
@@ -377,11 +397,15 @@ class JenkinsApiAdapter:
             started_at_epoch=started,
             package_version=pkg_ver,
             sections=sections,
+            resumed_after_restart=("Resuming build after Jenkins restart" in console),
         )
 
     def get_queue_items(self) -> list[QueueItemInfo]:
+        tree = "items[id,why,blocked,buildable,stuck,task[name]]"
         with self._guard():
-            raw_items = self._jenkins.get_queue()._data.get("items", [])
+            raw_items = self._jenkins.get_data(f"{self.base_url}/queue/api/python", tree=tree).get(
+                "items", []
+            )
         items: list[QueueItemInfo] = []
         for item in raw_items:
             if isinstance(item, Mapping) and "id" in item:
@@ -406,7 +430,9 @@ class JenkinsApiAdapter:
             SafetyPolicy.is_test_buildfarm_jenkins_url(self.base_url)
             and not self.allow_controller_admin
         ):
-            raise SafetyViolationError("quiet_down on test buildfarm requires explicit admin opt-in")
+            raise SafetyViolationError(
+                "quiet_down on test buildfarm requires explicit admin opt-in"
+            )
         with self._guard("quiet_down"):
             self._jenkins.quiet_down()
 
@@ -426,7 +452,7 @@ class JenkinsApiAdapter:
             SafetyPolicy.validate_testfarm_job_mutation(
                 self.base_url, job_name, self.allowed_mutation_prefixes
             )
-            job = self._jenkins.get_job(job_name)
+            job = self._jenkins.get_job_by_url(self._job_url(job_name), job_name)
             job._data.setdefault("actions", [])
             job._data.setdefault("property", [])
             data = getattr(job.invoke(build_params=dict(params) if params else None), "_data", None)
@@ -437,30 +463,40 @@ class JenkinsApiAdapter:
             SafetyPolicy.validate_testfarm_job_mutation(
                 self.base_url, job_name, self.allowed_mutation_prefixes
             )
-            self._jenkins.get_job(job_name).delete_build(build_number)
+            if build_number < 1:
+                raise ValueError(f"build_number must be >= 1, got {build_number}")
+            self.requester.post_and_confirm_status(
+                f"{self._job_url(job_name)}/{build_number}/doDelete", data=""
+            )
 
     def delete_job(self, job_name: str) -> None:
         with self._guard("delete_job"):
             SafetyPolicy.validate_testfarm_job_mutation(
                 self.base_url, job_name, self.allowed_mutation_prefixes
             )
-            if not self._jenkins.has_job(job_name):
+            job_url = self._job_url(job_name)
+            probe = self.requester.get_and_confirm_status(f"{job_url}/config.xml", valid=[200, 404])
+            if probe.status_code == 404:
                 raise JenkinsOperationError(f"Unknown Jenkins job: {job_name}")
-            self._jenkins.delete_job(job_name)
+            self.requester.post_and_confirm_status(f"{job_url}/doDelete", data="")
 
     def create_or_update_job(self, job_name: str, config_xml: str) -> None:
         with self._guard("create_or_update_job"):
             SafetyPolicy.validate_testfarm_job_mutation(
                 self.base_url, job_name, self.allowed_mutation_prefixes
             )
+            job_url = self._job_url(job_name)
             root_tag = ET.fromstring(config_xml).tag
-            if self._jenkins.has_job(job_name):
-                job = self._jenkins.get_job(job_name)
-                if ET.fromstring(job.get_config()).tag == root_tag:
-                    resp = job.update_config(config_xml, full_response=True)
-                    if (code := getattr(resp, "status_code", 200)) not in (200, 201):
-                        raise JenkinsOperationError(f"Failed updating {job_name}: HTTP {code}")
+            probe = self.requester.get_and_confirm_status(f"{job_url}/config.xml", valid=[200, 404])
+            if probe.status_code == 200:
+                if ET.fromstring(probe.text).tag == root_tag:
+                    self.requester.post_xml_and_confirm_status(
+                        f"{job_url}/config.xml", data=config_xml
+                    )
                     return
-                self._jenkins.delete_job(job_name)
-                self._jenkins.jobs._data = []
-            self._jenkins.create_job(job_name, config_xml)
+                self.requester.post_and_confirm_status(f"{job_url}/doDelete", data="")
+            _, folder_parts, short_name = self._jenkins.jobs._split_job_name(job_name)
+            create_url = self._jenkins.jobs._get_create_url(folder_parts)
+            self.requester.post_xml_and_confirm_status(
+                create_url, data=config_xml, params={"name": short_name}
+            )
