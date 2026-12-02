@@ -5,6 +5,9 @@ from statistics import fmean, median
 
 from buildfarm_tools.core.models import BuildRecord, ChaosScenarioResult, DockerMode, WaveSummary
 
+ITER1_B1_MAKESPAN_S = 2709.9
+ITER1_B10_MAKESPAN_S = 1816.3
+
 _CATEGORIES = (
     "docker_build_1",
     "task_gen",
@@ -120,6 +123,32 @@ def format_s1_comparison_table(summaries: Sequence[WaveSummary]) -> str:
             f"| {s.mean_task_gen_seconds:.1f} | {s.mean_docker_build_2_seconds:.1f} "
             f"| {s.mean_compile_seconds:.1f} | {s.mean_publish_import_seconds:.1f} "
             f"| {s.reconfigure_seconds:.1f} | {s.mean_build_disk_kb:.1f} | {_cell(s.controller_heap_note)} |"
+        )
+    return "\n".join(rows)
+
+
+def format_iter2_comparison_table(summaries: Sequence[WaveSummary]) -> str:
+    hdr = (
+        "| Configuration | Docker Mode | Succeeded | Wave Makespan (s) | vs B10 (%) | vs B1 (%) "
+        "| Task Gen (s) | Docker Build #2 (s) | Install Deps (s) | Compile (s) "
+        "| Ament Refresh (s) | Anon Vols | Ephemeral Tags |"
+    )
+    sep = (
+        "| :--- | :--- | :---: | ---: | ---: | ---: | ---: "
+        "| ---: | ---: | ---: | ---: | ---: | ---: |"
+    )
+    rows = [hdr, sep]
+    for s in summaries:
+        vs_b10 = (1.0 - s.wall_clock_seconds / ITER1_B10_MAKESPAN_S) * 100.0 + 0.0
+        vs_b1 = (1.0 - s.wall_clock_seconds / ITER1_B1_MAKESPAN_S) * 100.0 + 0.0
+        rows.append(
+            f"| {_cell(s.label)} | {_cell(str(s.docker_mode))} "
+            f"| {s.succeeded_count}/{s.package_count} "
+            f"| {s.wall_clock_seconds:.1f} | {vs_b10:+.1f}% | {vs_b1:+.1f}% "
+            f"| {s.mean_task_gen_seconds:.1f} | {s.mean_docker_build_2_seconds:.1f} "
+            f"| {s.mean_install_deps_seconds:.1f} | {s.mean_compile_seconds:.1f} "
+            f"| {s.ament_refresh_seconds:.1f} | {s.post_wave_anon_volumes} "
+            f"| {s.ephemeral_binarydeb_images} |"
         )
     return "\n".join(rows)
 
