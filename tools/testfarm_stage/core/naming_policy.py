@@ -1,9 +1,12 @@
 """Option 1A testfarm job/view naming policy, prefix allowlists, and clickable URL helpers."""
 
+import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from urllib.parse import quote
 
+from buildfarm_tools.core.errors import SafetyViolationError
 from buildfarm_tools.core.models import TIER_1A_PACKAGES
-from testfarm_stage.core.models import TopologySelection
+from testfarm_stage.core.models import RenderedStageBundle, TopologySelection
 
 CANONICAL_TESTFARM_JENKINS_URL = "https://build.test.ros2.org"
 CANONICAL_TESTFARM_CONFIG_URL = (
@@ -78,3 +81,65 @@ def is_allowed_poc_job(job_name: str) -> bool:
 def is_allowed_poc_view(view_name: str) -> bool:
     ok = isinstance(view_name, str) and view_name == view_name.strip()
     return ok and view_name.startswith(ALLOWED_TESTFARM_VIEW_PREFIXES)
+
+
+_FORBIDDEN_XML_TOKENS: tuple[str, ...] = (
+    *("file://", "http://jenkins:8080", "http://repo/"),
+    *("registry:5000", "clearvanished", "deleteunreferenced"),
+)
+
+
+def _fail(msg: str) -> None:
+    raise SafetyViolationError(msg)
+
+
+def validate_rendered_bundle(
+    bundle: RenderedStageBundle,
+    *,
+    existing_non_poc_jobs: Sequence[str] = (),
+    existing_non_poc_views: Sequence[str] = (),
+) -> None:
+    if not (
+        all(map(is_allowed_poc_view, bundle.views)) and all(map(is_allowed_poc_job, bundle.jobs))
+    ):
+        _fail("Disallowed PoC view or job name in bundle")
+    vf, nj = {v.casefold() for v in existing_non_poc_views}, set(existing_non_poc_jobs)
+    if any(v.casefold() in vf for v in bundle.views) or (set(bundle.jobs) & nj):
+        _fail("PoC bundle collides with existing non-PoC views or jobs")
+    ev, ej = (
+        set(expected_poc_view_names(bundle.topology)),
+        set(expected_poc_job_names(bundle.topology)),
+    )
+    if set(bundle.views) != ev or set(bundle.jobs) != ej:
+        _fail(f"Unexpected view or job set for {bundle.topology}")
+    for kind, items in (("view", bundle.views), ("job", bundle.jobs)):
+        for name, xml in items.items():
+            try:
+                root = ET.fromstring(xml)
+            except (ET.ParseError, TypeError) as exc:
+                raise SafetyViolationError(f"Malformed XML in {kind} {name!r}: {exc}") from exc
+            txt = xml + "\n" + "".join(root.itertext())
+            if tok := next((t for t in _FORBIDDEN_XML_TOKENS if t in txt), None):
+                _fail(f"Forbidden token {tok!r} in {kind} {name!r}")
+            if kind == "view":
+                continue
+            rcpt = any((el.text or "").strip() for el in root.iter("recipients"))
+            if rcpt or any(el.tag.endswith("TimerTrigger") for el in root.iter()):
+                _fail(f"Forbidden recipients or TimerTrigger in job {name!r}")
+            if ("_trigger-jobs" in name or "_sync-packages-to-testing" in name) and (
+                CANONICAL_TESTFARM_CONFIG_URL not in txt
+            ):
+                _fail(f"Missing canonical config_url in job {name!r}")
+            pp = name.startswith(("Lsrc_poc_pipe_", "Lbin_poc_pipe_"))
+            if (pp or name == "Lrel_poc_pipe_pipeline-trigger-wave") and (
+                root.tag != "flow-definition"
+                or "ReverseBuildTrigger" in txt
+                or "dockerMode: 'baseline'" not in txt
+            ):
+                _fail(f"Invalid Option 1A pipeline contract in {name!r}")
+            if pp and (
+                "uploadMode: 'publish-over-ssh'" not in txt
+                or "sshConfigName: 'repo'" not in txt
+                or "sshagent" in txt
+            ):
+                _fail(f"Invalid publish-over-ssh contract in {name!r}")
