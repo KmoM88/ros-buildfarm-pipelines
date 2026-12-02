@@ -33,6 +33,7 @@ def test_deadline_context_and_core_contracts() -> None:
             fn()
     assert (len(core.TIER_1A_PACKAGES), core.TIER_1A_PACKAGES[-1]) == (13, "rclcpp")
     assert (core.TIER_1A_PACKAGES[0], core.DockerMode.BASELINE) == ("ament_package", "baseline")
+    assert core.BuildRecord("j", 1, "SUCCESS", 1.0).resumed_after_restart is False
     assert issubclass(core.JenkinsEndpointBlockedError, core.JenkinsOperationError)
     err = core.CommandExecutionError(["docker", "exec", "rosbf-repo"], 1, "boom")
     assert err.cmd == ("docker", "exec", "rosbf-repo") and err.returncode == 1
@@ -56,6 +57,21 @@ def test_safety_policy_guards() -> None:
         with pytest.raises(core.SafetyViolationError):
             core.SafetyPolicy.validate_testfarm_job_mutation(
                 "https://build.test.ros2.org", bad_job, bad_pfxs
+            )
+    core.SafetyPolicy.validate_testfarm_view_mutation("http://jenkins:8080", "Manage")
+    core.SafetyPolicy.validate_testfarm_view_mutation(
+        "https://build.test.ros2.org", "Lsrc_poc_fs_uR", ("Lsrc_poc_fs_",)
+    )
+    for bad_view, bad_vpfxs in (
+        ("Manage", ("Lsrc_poc_fs_",)),
+        ("all", ("Lsrc_poc_fs_",)),
+        ("Rbin_uR64", ("Lsrc_poc_fs_",)),
+        ("Lsrc_poc_fs_uR", ()),
+        ("", ("Lsrc_poc_fs_",)),
+    ):
+        with pytest.raises(core.SafetyViolationError):
+            core.SafetyPolicy.validate_testfarm_view_mutation(
+                "https://build.test.ros2.org", bad_view, bad_vpfxs
             )
     base = "/var/repos/ubuntu/building"
     core.SafetyPolicy.validate_reprepro_operation(base)

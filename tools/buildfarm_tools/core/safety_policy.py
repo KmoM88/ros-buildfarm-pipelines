@@ -48,6 +48,23 @@ def validate_testfarm_job_mutation(
         )
 
 
+def validate_testfarm_view_mutation(
+    url: str, view_name: str, allowed_prefixes: Sequence[str] = ()
+) -> None:
+    if not is_test_buildfarm_jenkins_url(url):
+        return
+    clean_view = view_name.strip() if isinstance(view_name, str) else ""
+    prefixes = tuple(p.strip() for p in allowed_prefixes if isinstance(p, str) and p.strip())
+    if not clean_view or not prefixes:
+        raise SafetyViolationError(
+            "Test buildfarm mutations require a non-empty view_name and explicit allowed_prefixes"
+        )
+    if not any(clean_view.startswith(prefix) for prefix in prefixes):
+        raise SafetyViolationError(
+            f"View {clean_view!r} on {url!r} is outside allowed PoC prefixes {prefixes!r}"
+        )
+
+
 def validate_buildfarm_configs(
     index_data: Mapping[str, Any], release_build_data: Mapping[str, Any]
 ) -> None:
@@ -87,5 +104,6 @@ class SafetyPolicy:
     is_test_buildfarm_jenkins_url = staticmethod(is_test_buildfarm_jenkins_url)
     validate_jenkins_url = staticmethod(validate_jenkins_url)
     validate_testfarm_job_mutation = staticmethod(validate_testfarm_job_mutation)
+    validate_testfarm_view_mutation = staticmethod(validate_testfarm_view_mutation)
     validate_buildfarm_configs = staticmethod(validate_buildfarm_configs)
     validate_reprepro_operation = staticmethod(validate_reprepro_operation)

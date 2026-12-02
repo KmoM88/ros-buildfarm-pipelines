@@ -14,9 +14,11 @@ DEFAULT_TEST_JENKINS_URL = "https://build.test.ros2.org"
 REQUIRED_PIPELINE_PLUGINS: tuple[str, ...] = (
     "workflow-job",
     "workflow-cps",
+    "workflow-basic-steps",
     "workflow-durable-task-step",
     "pipeline-groovy-lib",
     "pipeline-build-step",
+    "pipeline-stage-step",
     "pipeline-stage-view",
     "credentials-binding",
 )
@@ -120,9 +122,7 @@ def inspect_testfarm(
     exact_hits = tuple(j for j in expected_tier1a if j in job_set)
     prefix_reports = check_prefix_collisions(job_names, candidate_prefixes)
 
-    plugin_status = {
-        plug: inv.installed_plugins.get(plug) for plug in REQUIRED_PIPELINE_PLUGINS
-    }
+    plugin_status = {plug: inv.installed_plugins.get(plug) for plug in REQUIRED_PIPELINE_PLUGINS}
     role_execs = {lbl: int(inv.label_executors.get(lbl, 0)) for lbl in _ROLE_LABELS}
 
     summary = TestfarmInventorySummary(
@@ -164,9 +164,7 @@ def format_inventory_report(summary: TestfarmInventorySummary) -> str:
         "--- Existing Jobs by Distro Prefix Letter ---",
     ]
     if summary.distro_letter_counts:
-        lines.append(
-            "  " + ", ".join(f"{k}: {v}" for k, v in summary.distro_letter_counts.items())
-        )
+        lines.append("  " + ", ".join(f"{k}: {v}" for k, v in summary.distro_letter_counts.items()))
     else:
         lines.append("  (0 jobs)")
     lines.append("--- Existing Jobs by Family ---")

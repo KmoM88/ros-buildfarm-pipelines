@@ -1,10 +1,10 @@
-"""AST audit banning raw HTTP client imports across tools/ and curl/wget in buildfarm_tools/."""
+"""AST audit banning raw HTTP client imports across tools/ and curl/wget in prod packages."""
 
 import ast
 from pathlib import Path
 
 TOOLS_ROOT = Path(__file__).resolve().parents[2]
-PROD_ROOT = TOOLS_ROOT / "buildfarm_tools"
+PROD_ROOTS = (TOOLS_ROOT / "buildfarm_tools", TOOLS_ROOT / "testfarm_stage")
 FORBIDDEN_PREFIXES = ("requests", "urllib.request", "urllib3", "httpx", "aiohttp", "http.client")
 FORBIDDEN_SUBMODULES = {("urllib", "request"), ("http", "client")}
 FORBIDDEN_BINARIES = frozenset({"curl", "wget"})
@@ -53,12 +53,14 @@ def scan_python_ast(source: str, *, check_subprocess_bins: bool) -> list[str]:
 def test_zero_raw_http_imports_or_curl_subprocesses_across_tools() -> None:
     py_files = sorted(TOOLS_ROOT.rglob("*.py"))
     assert py_files
+    assert any((TOOLS_ROOT / "testfarm_stage/cli.py").is_relative_to(r) for r in PROD_ROOTS)
     found = {
         str(p.relative_to(TOOLS_ROOT)): hits
         for p in py_files
         if (
             hits := scan_python_ast(
-                p.read_text("utf-8"), check_subprocess_bins=p.is_relative_to(PROD_ROOT)
+                p.read_text("utf-8"),
+                check_subprocess_bins=any(p.is_relative_to(r) for r in PROD_ROOTS),
             )
         )
     }

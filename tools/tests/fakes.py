@@ -69,6 +69,7 @@ class FakeJenkinsAdapter(_RecordedFake):
     inventory: adp.ControllerInventory | None = None
     error: Exception | None = None
     on_invoke: Callable[[str, dict[str, Any] | None], int | None] | None = None
+    consoles: dict[tuple[str, int], str] = field(default_factory=dict)
     _next_qid: int = field(default=1, init=False)
 
     def __post_init__(self) -> None:
@@ -87,6 +88,8 @@ class FakeJenkinsAdapter(_RecordedFake):
             for rec in raw_builds:
                 self.add_build(rec)
         for name in self.configs:
+            self.jobs.setdefault(name, adp.JobState(name, True, False, False))
+        for name, _ in self.consoles:
             self.jobs.setdefault(name, adp.JobState(name, True, False, False))
 
     def set_job_state(
@@ -152,6 +155,14 @@ class FakeJenkinsAdapter(_RecordedFake):
         self._guard()
         return self._job(job_name)
 
+    def get_job_config(self, job_name: str) -> str:
+        self._rec("get_job_config", job_name, tag=job_name)
+        self._guard()
+        self._job(job_name)
+        if (cfg := self.configs.get(job_name)) is None:
+            raise core.JenkinsOperationError(f"Unknown Jenkins job: {job_name}")
+        return cfg
+
     def get_recent_build_numbers(self, job_name: str, limit: int | None = 10) -> list[int]:
         self._rec("get_recent_build_numbers", job_name, limit, tag=job_name)
         self._guard()
@@ -166,6 +177,18 @@ class FakeJenkinsAdapter(_RecordedFake):
         if (rec := self.builds.get(job_name, {}).get(build_number)) is None:
             raise core.JenkinsOperationError(f"Unknown build {job_name}#{build_number}")
         return rec
+
+    def get_build_console(self, job_name: str, build_number: int) -> str:
+        if build_number < 1:
+            raise ValueError(f"build_number must be >= 1, got {build_number}")
+        self._rec("get_build_console", job_name, build_number, tag=f"{job_name}#{build_number}")
+        self._guard()
+        self._job(job_name)
+        if (job_name, build_number) not in self.consoles and build_number not in self.builds.get(
+            job_name, {}
+        ):
+            raise core.JenkinsOperationError(f"Unknown build {job_name}#{build_number}")
+        return self.consoles.get((job_name, build_number), "")
 
     def get_queue_items(self) -> list[adp.QueueItemInfo]:
         self._rec("get_queue_items")
@@ -206,6 +229,7 @@ class FakeJenkinsAdapter(_RecordedFake):
         if build_number not in jb:
             raise core.JenkinsOperationError(f"Unknown build {job_name}#{build_number}")
         del jb[build_number]
+        self.consoles.pop((job_name, build_number), None)
         self.set_job_state(job_name, enabled=cur.enabled, queued=cur.queued, running=cur.running)
 
     def delete_job(self, job_name: str) -> None:
@@ -215,6 +239,8 @@ class FakeJenkinsAdapter(_RecordedFake):
         self.jobs.pop(job_name, None)
         self.builds.pop(job_name, None)
         self.configs.pop(job_name, None)
+        for key in [k for k in self.consoles if k[0] == job_name]:
+            self.consoles.pop(key, None)
         self.queue_items = [q for q in self.queue_items if q.job_name != job_name]
 
     def create_or_update_job(self, job_name: str, config_xml: str) -> None:
@@ -224,6 +250,8 @@ class FakeJenkinsAdapter(_RecordedFake):
         if (old := self.configs.get(job_name)) is not None and ET.fromstring(old).tag != tag:
             self.builds.pop(job_name, None)
             self.jobs.pop(job_name, None)
+            for key in [k for k in self.consoles if k[0] == job_name]:
+                self.consoles.pop(key, None)
         self.configs[job_name] = config_xml
         cur = self.jobs.get(job_name)
         self.set_job_state(
