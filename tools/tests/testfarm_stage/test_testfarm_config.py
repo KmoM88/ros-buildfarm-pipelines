@@ -75,8 +75,8 @@ def test_testfarm_config_lyrical_release_poc_fs() -> None:
     assert fs["job_type"] == "freestyle" and fs["pipeline_jobs"] is False
     assert fs["isolate_by_build_name"] is True and fs["disable_cron_triggers"] is True
     assert fs["build_environment_variables"] == {"RTI_NC_LICENSE_ACCEPTED": "yes"}
-    assert (fs["jenkins_binary_job_priority"], fs["jenkins_binary_job_timeout"]) == (81, 150)
-    assert (fs["jenkins_source_job_priority"], fs["jenkins_source_job_timeout"]) == (71, 30)
+    assert (fs["jenkins_binary_job_priority"], fs["jenkins_binary_job_timeout"]) == (75, 150)
+    assert (fs["jenkins_source_job_priority"], fs["jenkins_source_job_timeout"]) == (65, 30)
     assert fs["notifications"] == {"emails": [], "maintainers": False}
     assert fs["package_dependency_behavior"] == {
         "include_test_dependencies": False,
