@@ -63,10 +63,10 @@ def test_option1a_59_jobs_6_views_and_slice_isolation(tmp_path: Path) -> None:
         assert 'Lbin_poc_fs_uR64__ament_package__ubuntu_resolute_amd64__binary' in fs_rc_up and 'ext_bridge' not in fs_rc_up and all(cfg_url in jobs[k] for k in ('Lrel_poc_fs_trigger-jobs', 'Lrel_poc_fs_sync-packages-to-testing_resolute_amd64', 'Lrel_poc_pipe_sync-packages-to-testing_resolute_amd64'))
         t, debs = common.Target('ubuntu', 'resolute', 'amd64'), {{common.get_os_package_name('lyrical', p): SimpleNamespace(version='1.0.0-1') for p in bfs['poc_fs'].slice_packages}}
         csc.get_package_repo_data = lambda _r, _t, _c: {{t: dict(list(debs.items())[:-1])}}; assert not csc.check_sync_criteria(cfg_url, 'lyrical', 'poc_fs', 'ubuntu', 'resolute', 'amd64', str(tmp))
-        csc.get_package_repo_data = lambda _r, _t, _c: {{t: debs}}; assert csc.check_sync_criteria(cfg_url, 'lyrical', 'poc_fs', 'ubuntu', 'resolute', 'amd64', str(tmp))
+        csc.get_package_repo_data = lambda _r, _t, _c: {{t: debs}}; assert csc.check_sync_criteria(cfg_url, 'lyrical', 'poc_fs', 'ubuntu', 'resolute', 'amd64', str(tmp)); bfs['poc_fs'].sync_package_percent = 1.0; csc.get_release_build_files = lambda *_a: bfs; assert csc.check_sync_criteria(cfg_url, 'lyrical', 'poc_fs', 'ubuntu', 'resolute', 'amd64', str(tmp))
         tg = tmp / 'trig.groovy'; tj.trigger_release_jobs(cfg_url, 'lyrical', 'poc_fs', False, True, str(tmp), groovy_script=str(tg)); assert tg.read_text('utf-8').count('Lsrc_poc_fs_uR__') == 13 and 'ext_bridge' not in tg.read_text('utf-8') and 'Lsrc_uR__' not in tg.read_text('utf-8')
-        m_calls = []; maint.connect = lambda _u: 'J'; maint.configure_management_view = lambda *_a, **_k: m_calls.append('Manage'); maint.configure_job = lambda _j, name, _c, **_k: m_calls.append(name); maint.main([cfg_url, 'lyrical', 'poc_fs'])
-        assert 'Manage' not in m_calls and 'import_upstream' not in m_calls and 'Lrel_poc_fs_reconfigure-jobs' in m_calls
+        m_calls = {{}}; maint.connect = lambda _u: 'J'; maint.configure_management_view = lambda *_a, **_k: m_calls.setdefault('Manage', ''); maint.configure_job = lambda _j, name, _c, **_k: m_calls.setdefault(name, _c); maint.main([cfg_url, 'lyrical', 'poc_fs'])
+        assert 'Manage' not in m_calls and 'import_upstream' not in m_calls and 'TimerTrigger' not in m_calls['Lrel_poc_fs_reconfigure-jobs'] and 'source_prefix = "Lsrc_poc_fs"' in m_calls['Lrel_poc_fs_trigger-broken-with-non-broken-upstream'] and 'TimerTrigger' not in m_calls['Lrel_poc_fs_trigger-broken-with-non-broken-upstream']
     """
     proc = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)],
