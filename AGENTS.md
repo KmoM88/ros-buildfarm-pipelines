@@ -9,7 +9,7 @@ This document defines mandatory rules, safety boundaries, and engineering conven
 - **Iterative Scope**:
   - **Iteration 1** *(Completed)*: Target **ROS 2 `lyrical`** on **Ubuntu 26.04 (`resolute`) `amd64`**, focusing on the 13-package Tier 1A core `release` slice (`ament_package` → `rclcpp`) against the local headless Docker Compose buildfarm replica (`Option A` `wave-orchestrator` + `Opts 1 & 2` validated).
   - **Iteration 2** *(Completed)*: Kept the exact same **13-package ROS 2 `lyrical` (`ubuntu:resolute:amd64`) slice** in the local lab and benchmarked **Docker Build & Container Optimizations** (`D1` BuildKit persistent APT cache mount + `VOLUME` removal, `D2` zero-`docker build` ephemeral `docker run --rm binarydeb-base`, and `D3` tiered `ament-base` image).
-  - **Test Buildfarm Stage 1** *(Current — `docs/tdd_test_buildfarm.md`)*: Validate **Option 1A** side-by-side namespaced `lyrical` release builds (`poc_fs` stock Freestyle vs. `poc_pipe` Option A Per-Package Pipeline + Wave Orchestrator, **stock `baseline` Docker ONLY**, **no `reverse-trigger`**) on **`https://build.test.ros2.org`**, implemented in a standalone package (`tools/testfarm_stage/` + `configs/testfarm/`) decoupled from the local Docker Compose lab.
+  - **Test Buildfarm Stage 1** *(Current — `docs/tdd_test_buildfarm.md`)*: Validate **Option 1A** side-by-side namespaced `lyrical` release builds (`poc_fs` stock Freestyle vs. `poc_pipe` Option A Per-Package Pipeline + Wave Orchestrator, **stock `baseline` Docker ONLY**, **no `reverse-trigger`**) on **`https://build.test.ros2.org`**, implemented in standalone `tools/testfarm_stage/` decoupled from the local Docker Compose lab, with all modified upstream tools and job/buildfarm configuration repos kept in `KmoM88/<repo>` submodule forks on descriptive test-named branches (`testfarm/lyrical-option1a-pipeline-orchestrator`).
   - **Subsequent Iterations (`docs/backlog.md`)**: Focused single-axis iterations—staging Docker/registry optimizations (`D3`, `GHCR`/`ECR`), Option B consolidated per-package Pipelines, dynamic APT-diff wave scaling to full `ros_core`, `devel`/`ci` job families, and **`rolling`**.
 
 ## 2. Execution Environments & Jenkins Safety Rules (CRITICAL)
@@ -54,10 +54,10 @@ The `gh` CLI is authenticated (`KmoM88`) with read access across public and auth
 2. **Read-Only Multi-Org Research**:
    - Read-only inspection via `gh` across `ros-infrastructure`, `osrf`, `ros`, `ros2`, `gazebo-tooling`, `gazebosim`, and related organizations is permitted to inform architecture analysis and design.
 3. **Fork + Git Submodule Workflow**:
-   - If an external repository (e.g., `cookbook-ros-buildfarm`, `ros_buildfarm`, `ros_buildfarm_config`, `reprepro-updater`) needs feature work, plugin pins, or PoC modifications:
-     1. Reuse or create a fork under the `KmoM88` GitHub account (`KmoM88/<repo>`).
-     2. Add the `KmoM88/<repo>` fork as a **Git submodule** of this base repository (`ros-buildfarm-pipelines`).
-     3. Keep all PoC branches and commits exclusively on the `KmoM88` fork.
+   - Every official upstream tool or job/buildfarm configuration repository (`ros_buildfarm`, `ros_buildfarm_config`, `cookbook-ros-buildfarm`, `reprepro-updater`, etc.) that needs modifications, plugin pins, or staging build definitions must live in its fork rather than being copied into ad-hoc directories in the base repo:
+     1. Reuse or create a fork of the official repository under the `KmoM88` GitHub account (`KmoM88/<repo>`).
+     2. Mount the `KmoM88/<repo>` fork as a **Git submodule** under `submodules/<repo>` in `ros-buildfarm-pipelines`.
+     3. Cut clean branches from upstream named explicitly after what is being tested (e.g., `testfarm/lyrical-option1a-pipeline-orchestrator`), keeping all PoC/staging commits exclusively on the `KmoM88` fork.
 
 ## 5. Code, Repository & Google Drive Conventions
 

@@ -75,10 +75,10 @@ Using our `jenkinsapi`-only helper (`./scripts/testfarm.sh inspect`), we audited
 ## 3. Scope, Guardrails & Explicit Non-Goals
 
 ### 3.1 In-Scope Deliverables
-1. **Isolated Codebase & Submodule Branches (Decoupled from Local Docker Lab)**:
+1. **Strict Upstream Fork + Submodule Policy & Local Lab Separation**:
    - Keep all existing local Docker Compose lab code (`docker/`, `scripts/lab.sh`, `tools/buildfarm_tools/orchestration/{bootstrap_flow,experiment_runner,storage_manager}.py`) **untouched**.
-   - Implement the test-buildfarm staging suite in a dedicated, standalone package (`tools/testfarm_stage/` + `configs/testfarm/` + `scripts/testfarm_stage.sh`), sharing only low-level `jenkinsapi` / `.env` / safety adapters (`GuardedJenkinsRequester`, `JenkinsApiAdapter`, `load_env_file`, `RedactingFilter`) and `pipeline-library/`.
-   - Create clean, dedicated branches on `KmoM88/*` forks (branched off clean upstream refs, **not** local-lab branches) and add any required `KmoM88/*` submodules (e.g., `KmoM88/reprepro-updater` if needed).
+   - **Zero duplicated upstream configs or tools in the base repo**: Do **not** copy `ros_buildfarm_config` YAMLs or upstream generator scripts into base-repo directories (no `configs/testfarm/`). Every official tool or configuration repository that needs modifications (`ros_buildfarm`, `ros_buildfarm_config`, `cookbook-ros-buildfarm`, and any additional upstream tool repo if required) must live in its **`KmoM88/<repo>` fork of the official upstream repository**, mounted as a Git submodule under `submodules/<repo>`, on a **clean branch cut from upstream and named explicitly after what we are testing**: **`testfarm/lyrical-option1a-pipeline-orchestrator`**.
+   - Keep only project-native orchestration and shared library code in the base repository: standalone `tools/testfarm_stage/` + `scripts/testfarm_stage.sh` (sharing only low-level `jenkinsapi` / `.env` / safety adapters from `tools/buildfarm_tools/adapters/`) and `pipeline-library/`.
 2. **Option 1A Side-by-Side Job Topologies on `lyrical` (`ubuntu:resolute:amd64`, 13 Packages)**:
    - **`poc_fs` (Baseline Current Jobs)**: Stock `ros_buildfarm` Freestyle `<project>` jobs (`sourcedeb`, `binarydeb` with `ReverseBuildTrigger`, `trigger-jobs`, `import-package`, `sync-packages-to-testing`).
    - **`poc_pipe` (Proposed Pipeline + Orchestrator)**: Option A Per-Package `<flow-definition>` Pipeline jobs (`rosReleaseSourceDeb`, `rosReleaseBinaryDeb` with **zero `ReverseBuildTrigger`**) driven by **`Lrel_poc_pipe_pipeline-trigger-wave`** (`rosReleaseWaveOrchestrator`).
@@ -104,7 +104,7 @@ Instead, **Option 1A** keeps `rosdistro_name: lyrical` against upstream `https:/
 
 ### 4.2 Complete Job & View Naming Matrix (`0` Collisions)
 
-In stock `ros_buildfarm`, `get_binarydeb_job_name` and `get_release_job_prefix` already embed `release_build_name`, whereas `get_sourcedeb_job_name`, `get_release_source_view_name`, `get_import_package_job_name`, and `get_sync_packages_to_testing_job_name` omit `release_build_name`. On our clean `KmoM88/ros_buildfarm` branch (`rossif/testfarm-option1a-namespacing`), setting `isolate_by_build_name: true` in the release build YAML qualifies **all** generated views and jobs by `release_build_name`:
+In stock `ros_buildfarm`, `get_binarydeb_job_name` and `get_release_job_prefix` already embed `release_build_name`, whereas `get_sourcedeb_job_name`, `get_release_source_view_name`, `get_import_package_job_name`, and `get_sync_packages_to_testing_job_name` omit `release_build_name`. On our clean `KmoM88/ros_buildfarm` branch (`testfarm/lyrical-option1a-pipeline-orchestrator`), setting `isolate_by_build_name: true` in the release build YAML qualifies **all** generated views and jobs by `release_build_name`:
 
 | Component | `poc_fs` (Stock Freestyle) | `poc_pipe` (Option A Pipeline + Wave Orchestrator) | Count |
 | :--- | :--- | :--- | :---: |
@@ -171,6 +171,8 @@ Just like existing `resolute` jobs on `build.test.ros2.org`, `poc_fs` and `poc_p
 
 ### 5.1 Repository Layout in `KmoM88/ros-buildfarm-pipelines`
 
+All buildfarm job generation templates and `ros_buildfarm_config` distribution YAMLs live in their respective official-repo fork submodules (`submodules/*`) rather than duplicated directories in the base repository:
+
 ```text
 ros-buildfarm-pipelines/
 ├── docker/                         # UNTOUCHED — Local Docker Compose lab only
@@ -178,17 +180,15 @@ ros-buildfarm-pipelines/
 │   ├── lab.sh                      # UNTOUCHED — Local Docker Compose lab wrapper
 │   ├── testfarm.sh                 # Existing jenkinsapi inventory/overlap CLI wrapper
 │   └── testfarm_stage.sh           # NEW — Wrapper for testfarm-stage CLI subcommands
-├── configs/
-│   └── testfarm/                   # NEW — Versioned reference copies of Option 1A index & release YAMLs
-│       ├── index.yaml
-│       └── lyrical/
-│           ├── release-poc-fs.yaml
-│           └── release-poc-pipe.yaml
 ├── pipeline-library/               # SHARED — Add publish-over-ssh (sshPublisher) uploadMode branch
 │   └── vars/
 │       ├── rosReleaseSourceDeb.groovy
 │       ├── rosReleaseBinaryDeb.groovy
 │       └── rosReleaseWaveOrchestrator.groovy
+├── submodules/                     # KmoM88/* forks of official repos on topic-named test branches
+│   ├── cookbook-ros-buildfarm/     # KmoM88/cookbook-ros-buildfarm @ testfarm/lyrical-option1a-pipeline-orchestrator
+│   ├── ros_buildfarm/              # KmoM88/ros_buildfarm          @ testfarm/lyrical-option1a-pipeline-orchestrator
+│   └── ros_buildfarm_config/       # KmoM88/ros_buildfarm_config   @ testfarm/lyrical-option1a-pipeline-orchestrator
 └── tools/
     ├── buildfarm_tools/            # Existing local-lab package + shared jenkins_adapter / dotenv_loader
     └── testfarm_stage/             # NEW — Standalone package exclusively for build.test.ros2.org
@@ -197,7 +197,7 @@ ros-buildfarm-pipelines/
         │   └── naming_policy.py    # Strict Option 1A prefix allowlist & collision validator
         ├── adapters/
         │   ├── view_manager.py     # jenkinsapi View creation/inspection for L*_poc_* views
-        │   └── xml_renderer.py     # In-process ros_buildfarm XML renderer for poc_fs, poc_pipe & clean job
+        │   └── xml_renderer.py     # Renders poc_fs, poc_pipe & clean XMLs directly from submodules/{ros_buildfarm,ros_buildfarm_config}
         ├── orchestration/
         │   ├── preflight_flow.py   # Verifies auth, 0 collisions, queue load & 3+1 Pipeline plugin status
         │   ├── deploy_flow.py      # Deploys poc_fs / poc_pipe jobs & views via JenkinsApiAdapter
@@ -208,20 +208,24 @@ ros-buildfarm-pipelines/
             └── main.py             # Entrypoint `testfarm-stage <preflight|deploy|run-s1|monitor-s2|clean-apt|teardown|report>`
 ```
 
-### 5.2 Dedicated Submodule Branches (`KmoM88/*` Forks)
-All submodule work uses **new branches cut directly from clean upstream refs** so zero local-Docker-lab assumptions (`http://jenkins:8080`, `http://repo`, `registry:5000`, `D1`–`D3`) carry over:
+### 5.2 Upstream Fork + Submodule Policy & Topic-Named Branches (`KmoM88/*`)
 
-1. **`submodules/cookbook-ros-buildfarm` → `KmoM88/cookbook-ros-buildfarm` (`rossif/testfarm-pipeline-plugins`)**:
-   - Cut from upstream `latest` (or `Crola1702/jenkins-2.580.2`).
-   - Adds **only** the 4 missing plugins (`workflow-durable-task-step`, `workflow-basic-steps`, `pipeline-build-step`, `pipeline-stage-view`) in `recipes/plugins.rb` and the `ros-buildfarm-pipelines` Global Shared Library in `templates/jenkins/jenkins.yaml.erb` (+ required `approved-signatures.groovy` entries if applicable).
-2. **`submodules/ros_buildfarm` → `KmoM88/ros_buildfarm` (`rossif/testfarm-option1a-namespacing`)**:
-   - Cut from clean upstream `master`.
-   - Adds `isolate_by_build_name` (qualifying `Lsrc_<build>_*`, `Lrel_<build>_import-package`, `Lrel_<build>_sync-*`), Option A `<flow-definition>` templates (`pipeline_release_job.xml.em`, `pipeline_utility_job.xml.em`) with `upload_mode: publish-over-ssh` and `docker_mode: baseline`, and `Lrel_poc_clean-slice-packages` generator support.
-3. **`submodules/ros_buildfarm_config` → `KmoM88/ros_buildfarm_config` (`rossif/testfarm-lyrical-option1a`)**:
-   - Cut from clean upstream `ros2`.
-   - Configures `jenkins_url: https://build.test.ros2.org`, `repo.test.ros2.org` + `repo.ros2.org` prerequisites, and `distributions.lyrical.release_builds: { poc_fs: lyrical/release-poc-fs.yaml, poc_pipe: lyrical/release-poc-pipe.yaml }` restricted to the 13 Tier 1A packages with all email notifications disabled.
-4. *(Optional if needed during `/develop`)* **`submodules/reprepro-updater` → `KmoM88/reprepro-updater`**:
-   - Only added if `Lrel_poc_clean-slice-packages` needs any flag inspection or wrapper adjustment; otherwise `Lrel_poc_clean-slice-packages` invokes `/home/jenkins-agent/reprepro_config` + `https://github.com/ros-infrastructure/reprepro-updater.git` `remove_packages.py` identically to `Rrel_import-package`.
+Live inspection of existing staging jobs on `https://build.test.ros2.org` (`Rrel_reconfigure-jobs`, `Crel_reconfigure-jobs`, `Erel_reconfigure-jobs`) confirms that OSRF staging experiments point directly to forks/branches of the official `ros_buildfarm` and `ros_buildfarm_config` repositories (for example, `ros-staging/ros_buildfarm_config` and feature forks).
+
+We follow the exact same rule: **every official tool or job-configuration repository that needs modifications is forked under `KmoM88/<repo>`, tracked as a Git submodule under `submodules/<repo>`, and developed on a dedicated branch cut from clean upstream refs (zero local-Docker-lab commits) whose branch name explicitly describes what is being tested (`testfarm/lyrical-option1a-pipeline-orchestrator`)**:
+
+1. **`submodules/ros_buildfarm` → `KmoM88/ros_buildfarm` (fork of `ros-infrastructure/ros_buildfarm`, branch `testfarm/lyrical-option1a-pipeline-orchestrator`)**:
+   - Cut cleanly from official upstream `master`.
+   - Adds `isolate_by_build_name` (qualifying `Lsrc_<build>_*`, `Lrel_<build>_import-package`, `Lrel_<build>_sync-*`, and `Lrel_<build>_reconfigure-jobs`), Option A `<flow-definition>` templates (`pipeline_release_job.xml.em`, `pipeline_utility_job.xml.em`) locked to `upload_mode: publish-over-ssh` and `docker_mode: baseline` (no `reverse-trigger`), and `Lrel_poc_clean-slice-packages` generator support.
+2. **`submodules/ros_buildfarm_config` → `KmoM88/ros_buildfarm_config` (fork of `ros2/ros_buildfarm_config` aligned with `ros-staging/ros_buildfarm_config`, branch `testfarm/lyrical-option1a-pipeline-orchestrator`)**:
+   - Cut cleanly from official upstream `ros2` (incorporating `ros-staging/ros_buildfarm_config`'s `https://build.test.ros2.org` URL and `http://repo.test.ros2.org/ubuntu/building` GPG key/repo settings).
+   - Holds the canonical `index.yaml`, `lyrical/release-poc-fs.yaml`, and `lyrical/release-poc-pipe.yaml` definitions (`distributions.lyrical.release_builds: { poc_fs: ..., poc_pipe: ... }`) restricted to the 13 Tier 1A packages with all email notifications disabled—so both `tools/testfarm_stage/` and native `reconfigure-jobs` consume the exact same `KmoM88/ros_buildfarm_config` branch.
+3. **`submodules/cookbook-ros-buildfarm` → `KmoM88/cookbook-ros-buildfarm` (fork of `ros-infrastructure/cookbook-ros-buildfarm`, branch `testfarm/lyrical-option1a-pipeline-orchestrator`)**:
+   - Cut cleanly from official upstream `latest` (aligned with `2.580.2`).
+   - Adds **only** the 4 missing plugins (`workflow-durable-task-step`, `workflow-basic-steps`, `pipeline-build-step`, `pipeline-stage-view`) in `recipes/plugins.rb` and the `ros-buildfarm-pipelines` Global Shared Library in `templates/jenkins/jenkins.yaml.erb`.
+4. **Additional Upstream Tool/Job Forks Only If Modifications Are Needed**:
+   - Unmodified upstream repos (`ros/rosdistro`, `ros2-gbp/*-release`, and `ros-infrastructure/reprepro-updater` if `remove_packages.py` works out of the box) are consumed directly from official upstream without unnecessary forks.
+   - If any additional official tool or job repository requires a code/config change during `/develop`, fork it to `KmoM88/<repo>`, mount it under `submodules/<repo>`, and use the same `testfarm/lyrical-option1a-pipeline-orchestrator` branch naming convention.
 
 ---
 
@@ -233,7 +237,7 @@ All submodule work uses **new branches cut directly from clean upstream refs** s
    - Confirms `0` pre-existing job/view collisions across all `59` `L*_poc_*` names.
    - Reports exact installation status of `workflow-durable-task-step`, `workflow-basic-steps`, `pipeline-build-step`, and `pipeline-stage-view`.
 2. **Maintainer Coordination Gate**:
-   - Share the turnkey `KmoM88/cookbook-ros-buildfarm` (`rossif/testfarm-pipeline-plugins`) diff + list of `59` isolated `L*_poc_*` job names with the OSRF buildfarm maintainers to deploy the 3+1 plugins + JCasC Shared Library on `build.test.ros2.org` and agree on a test window (including the coordinated master reboot for Scenario `S2`).
+   - Share the turnkey `KmoM88/cookbook-ros-buildfarm` (`testfarm/lyrical-option1a-pipeline-orchestrator`) diff + list of `59` isolated `L*_poc_*` job names with the OSRF buildfarm maintainers to deploy the 3+1 plugins + JCasC Shared Library on `build.test.ros2.org` and agree on a test window (including the coordinated master reboot for Scenario `S2`).
    - *(Note: `testfarm-stage deploy --topology poc_fs --dry-run` and even `poc_fs` Freestyle deployment work prior to plugin installation, while `deploy --topology poc_pipe` automatically gates on `preflight` confirming all 3 required Pipeline plugins are active.)*
 
 ### Phase 1 — Scenario `S1`: Steady-State Apples-to-Apples Comparison (`poc_fs` vs. `poc_pipe`)
@@ -267,7 +271,7 @@ Executed during a scheduled window with OSRF buildfarm maintainers via `testfarm
 
 ## 7. Acceptance Criteria & Verification Gates for `/develop`
 
-1. **Zero Coupling to Local Docker Lab**: All existing `68` unit/contract tests in `tools/tests/` continue to pass unchanged without Docker running; all new staging code lives under `tools/testfarm_stage/`, `configs/testfarm/`, `scripts/testfarm_stage.sh`, and `pipeline-library/` (`publish-over-ssh` support).
+1. **Zero Coupling to Local Docker Lab & Strict Fork/Submodule Hygiene**: All existing unit/contract tests in `tools/tests/` continue to pass unchanged without Docker running; all upstream tool/configuration changes live exclusively in `KmoM88/*` submodule forks on `testfarm/lyrical-option1a-pipeline-orchestrator` branches (zero duplicated config directories in the base repo); all new base-repo orchestration code lives under `tools/testfarm_stage/`, `scripts/testfarm_stage.sh`, and `pipeline-library/` (`publish-over-ssh` support).
 2. **Strict `jenkinsapi`-Only & Safety Enforcement**:
    - AST audit (`test_no_raw_http_imports.py`) extended to scan `tools/testfarm_stage/` (`0` imports/calls to `requests`, `urllib.request`, `httpx`, `curl`, `wget`).
    - Unit tests prove `https://build.ros2.org` raises `SafetyViolationError` on any mutation attempt and `https://build.test.ros2.org` raises `SafetyViolationError` on any job name outside `("Lsrc_poc_fs_", "Lbin_poc_fs_", "Lrel_poc_fs_", "Lsrc_poc_pipe_", "Lbin_poc_pipe_", "Lrel_poc_pipe_", "Lrel_poc_clean")`.
