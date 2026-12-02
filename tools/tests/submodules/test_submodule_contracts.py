@@ -16,6 +16,9 @@ EXPECTED_BRANCHES = {
     "cookbook-ros-buildfarm": "rossif/lyrical-pipelines-iter1",
     "ros_buildfarm": "rossif/lyrical-pipelines-iter2",
     "ros_buildfarm_config": "rossif/lyrical-pipelines-iter1",
+    "testfarm/cookbook-ros-buildfarm": "testfarm/lyrical-option1a-pipeline-orchestrator",
+    "testfarm/ros_buildfarm_config": "testfarm/lyrical-option1a-pipeline-orchestrator",
+    "testfarm/ros_buildfarm": "testfarm/lyrical-option1a-pipeline-orchestrator",
 }
 EXPECTED_PLUGINS = {
     "pipeline-build-step": "605.v00486e8f4b_3e",
@@ -45,8 +48,9 @@ def test_gitmodules_uses_kmom88_forks_only() -> None:
     assert parser.sections() == expected_sections
     for name, expected_branch in EXPECTED_BRANCHES.items():
         sec = parser[f'submodule "submodules/{name}"']
+        repo_name = name.rsplit("/", 1)[-1]
         assert sec["path"] == f"submodules/{name}"
-        assert sec["url"] == f"https://github.com/KmoM88/{name}.git"
+        assert sec["url"] == f"https://github.com/KmoM88/{repo_name}.git"
         assert sec["branch"] == expected_branch
 
 

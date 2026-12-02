@@ -10,3 +10,15 @@
 	path = submodules/ros_buildfarm_config
 	url = https://github.com/KmoM88/ros_buildfarm_config.git
 	branch = rossif/lyrical-pipelines-iter1
+[submodule "submodules/testfarm/cookbook-ros-buildfarm"]
+	path = submodules/testfarm/cookbook-ros-buildfarm
+	url = https://github.com/KmoM88/cookbook-ros-buildfarm.git
+	branch = testfarm/lyrical-option1a-pipeline-orchestrator
+[submodule "submodules/testfarm/ros_buildfarm_config"]
+	path = submodules/testfarm/ros_buildfarm_config
+	url = https://github.com/KmoM88/ros_buildfarm_config.git
+	branch = testfarm/lyrical-option1a-pipeline-orchestrator
+[submodule "submodules/testfarm/ros_buildfarm"]
+	path = submodules/testfarm/ros_buildfarm
+	url = https://github.com/KmoM88/ros_buildfarm.git
+	branch = testfarm/lyrical-option1a-pipeline-orchestrator
