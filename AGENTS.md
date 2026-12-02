@@ -8,8 +8,9 @@ This document defines mandatory rules, safety boundaries, and engineering conven
 - **Primary Problem**: Prevent **running and queued job loss** (and broken downstream release cascades) when the Jenkins controller stalls, crashes (`SIGKILL`), or reboots, while capturing broader Pipeline advantages and buildfarm optimizations (such as Docker image/layer reuse across jobs).
 - **Iterative Scope**:
   - **Iteration 1** *(Completed)*: Target **ROS 2 `lyrical`** on **Ubuntu 26.04 (`resolute`) `amd64`**, focusing on the 13-package Tier 1A core `release` slice (`ament_package` → `rclcpp`) against the local headless Docker Compose buildfarm replica (`Option A` `wave-orchestrator` + `Opts 1 & 2` validated).
-  - **Iteration 2** *(Current)*: Keep the exact same **13-package ROS 2 `lyrical` (`ubuntu:resolute:amd64`) slice** and benchmark **Docker Build & Container Optimizations** (`D1` BuildKit persistent APT cache mount + `VOLUME` removal, `D2` zero-`docker build` ephemeral `docker run --rm binarydeb-base`, and `D3` tiered `ament-base` image).
-  - **Subsequent Iterations (`docs/backlog.md`)**: Focused single-axis iterations—comparing Option B consolidated per-package Pipelines, dynamic APT-diff wave scaling to full `ros_core`, external registries (`GHCR`/`ECR`), `devel`/`ci` job families, **`rolling`**, and coordinated staging validation on `build.test.ros2.org`.
+  - **Iteration 2** *(Completed)*: Kept the exact same **13-package ROS 2 `lyrical` (`ubuntu:resolute:amd64`) slice** in the local lab and benchmarked **Docker Build & Container Optimizations** (`D1` BuildKit persistent APT cache mount + `VOLUME` removal, `D2` zero-`docker build` ephemeral `docker run --rm binarydeb-base`, and `D3` tiered `ament-base` image).
+  - **Test Buildfarm Stage 1** *(Current — `docs/tdd_test_buildfarm.md`)*: Validate **Option 1A** side-by-side namespaced `lyrical` release builds (`poc_fs` stock Freestyle vs. `poc_pipe` Option A Per-Package Pipeline + Wave Orchestrator, **stock `baseline` Docker ONLY**, **no `reverse-trigger`**) on **`https://build.test.ros2.org`**, implemented in a standalone package (`tools/testfarm_stage/` + `configs/testfarm/`) decoupled from the local Docker Compose lab.
+  - **Subsequent Iterations (`docs/backlog.md`)**: Focused single-axis iterations—staging Docker/registry optimizations (`D3`, `GHCR`/`ECR`), Option B consolidated per-package Pipelines, dynamic APT-diff wave scaling to full `ros_core`, `devel`/`ci` job families, and **`rolling`**.
 
 ## 2. Execution Environments & Jenkins Safety Rules (CRITICAL)
 
@@ -21,9 +22,10 @@ Access to the production (`build.ros2.org`), test (`build.test.ros2.org`), and l
 2. **Local Docker Compose Buildfarm — PRIMARY HEADLESS LAB**:
    - Deployed 100% programmatically (zero GUI, zero public/host IP dependency) using forked buildfarm cookbooks (`cinc-solo` + JCasC) across local containers (`jenkins`, DinD Swarm `agent`, and `reprepro` `repo`).
    - Destructive controller reboot/crash tests (`systemctl restart jenkins`, `kill -9`), plugin pinning experiments, and end-to-end local APT publishing are executed here first.
-3. **Test Buildfarm (`build.test.ros2.org`) — NON-DESTRUCTIVE / COORDINATED STAGING ONLY**:
-   - Do not propose upstream cookbook changes or modify pre-existing jobs, views, nodes, or configurations on `build.test.ros2.org`.
-   - Any isolated PoC jobs, staging plugin deployments, controller restarts, or side-by-side Freestyle vs. Pipeline runs on `build.test.ros2.org` require **advance notice, explicit scheduling, and coordination** with the buildfarm maintainers group and active testfarm users.
+3. **Test Buildfarm (`build.test.ros2.org`) — ISOLATED NAMESPACED STAGING (`L*_poc_*` ONLY)**:
+   - **NEVER** modify, reconfigure, disable, or delete any pre-existing jobs (`H*`, `J*`, `K*`, `R*`, `I*`, `doc_*`, or other users' custom distros), views, or nodes on `build.test.ros2.org`.
+   - Write operations via `.env` (`TEST_BUILDFARM_USER` / `TEST_BUILDFARM_TOKEN`) using `jenkinsapi` are strictly restricted by code-level prefix guards to Option 1A PoC prefixes (`Lsrc_poc_fs_*`, `Lbin_poc_fs_*`, `Lrel_poc_fs_*`, `Lsrc_poc_pipe_*`, `Lbin_poc_pipe_*`, `Lrel_poc_pipe_*`, `Lrel_poc_clean*`).
+   - Controller plugin additions, JCasC Shared Library registration, and Scenario `S2` controller restarts (`systemctl restart jenkins`) on `build.test.ros2.org` require coordination with the OSRF buildfarm maintainers.
 4. **Jenkins API Client Library Only — NO Direct HTTP Requests**:
    - All Jenkins interactions from scripts must go through an established Python Jenkins API library (`jenkinsapi`, matching `ros_buildfarm`, or `python-jenkins`).
    - **NEVER** communicate with Jenkins using raw/direct HTTP requests (`requests`, `urllib`, `httpx`, `curl`, etc.).
@@ -64,7 +66,10 @@ The `gh` CLI is authenticated (`KmoM88`) with read access across public and auth
   - This Git repository (`KmoM88/ros-buildfarm-pipelines`) is the **primary workspace and single Source of Truth** for documentation, iterative TDD updates (`docs/tdd.md`), Docker Compose lab definitions, Python tooling, and forked submodules.
 - **Google Drive Deliverables** (published as native Google Docs from Markdown sources in Git):
   - **Folder**: [`ros-buildfarm-pipelines`](https://drive.google.com/drive/folders/1OIJLAvCTdJkqgtGF5NM9CFCwcld7Ctrf) (Folder ID: `1OIJLAvCTdJkqgtGF5NM9CFCwcld7Ctrf`).
-  - **Published TDD (`gdoc`)**: Doc ID `1KTkLcTU85-Glg9MiT0SO_rLgWjeq-hFCLC9RUOC6Gac` (synced from `docs/tdd.md`; legacy initial `text/markdown` copy: `1XMR206cjB7K_RnKRJ7b2D2FOkq31huJy`).
+  - **Local Lab TDD (`gdoc`)**: Doc ID `1KTkLcTU85-Glg9MiT0SO_rLgWjeq-hFCLC9RUOC6Gac` (synced from `docs/tdd.md`; legacy initial `text/markdown` copy: `1XMR206cjB7K_RnKRJ7b2D2FOkq31huJy`).
+  - **Test Buildfarm Staging TDD (`gdoc`)**: Doc ID `17b9a4_rfKNYDShugTjkHFlsv26xPlURofX2wJt3sluQ` (from `docs/tdd_test_buildfarm.md`).
   - **Iteration 1 Metrics Report (`gdoc`)**: Doc ID `1I_zmlfykTLUaO66bv04qO2P7kmkgPAlWIXtrSJHlNcw` (from `docs/reports/iteration1_metrics_report.md`).
+  - **Iteration 2 Container Metrics Report (`gdoc`)**: Doc ID `1ApDADqCvwCYokD8dDNQWqqOZNXbydW20keMQHRWwanw` (from `docs/reports/iteration2_container_metrics_report.md`).
+  - **Iterations 1 & 2 Stakeholder Readout (`gslides`)**: Presentation ID `1Rz97lPLiIxICn-Y7VqlGAwyJtD0vu7wZqgNfBzNzb4E`.
   - **Future Iterations Backlog (`gdoc`)**: Doc ID `1nmtyt1LHyJwKuinu9sh5CI9ae5logcC8Rq08yQLqySw` (from `docs/backlog.md`).
   - **Role**: Hosts published milestone outputs generated from this repository—starting with the iterative Technical Design Document (TDD), and expanding over time to metrics reports, PoC results, and upstream migration proposals.
