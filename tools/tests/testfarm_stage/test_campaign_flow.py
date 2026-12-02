@@ -5,29 +5,24 @@ from typing import Any
 import pytest
 from fakes import FakeArtifactStore, FakeClock, FakeJenkinsAdapter
 
-from buildfarm_tools.core.deadline import DeadlineContext
-from buildfarm_tools.core.errors import JenkinsEndpointBlockedError
-from buildfarm_tools.core.models import BuildRecord, SectionTiming
+from buildfarm_tools import core as bc
 from testfarm_stage import core as tc
 from testfarm_stage import orchestration as to
 
-approx, ST = pytest.approx, SectionTiming
+approx, ST = pytest.approx, bc.SectionTiming
 NON_POC, CLEAN = "Rsrc_uR__ament_package__ubuntu_resolute__source", tc.CLEAN_SLICE_JOB_NAME
 W3 = to.campaign_flow.WAVE_3_PKGS
 WAVE_3 = tuple(f"Lbin_poc_pipe_uR64__{p}__ubuntu_resolute_amd64__binary" for p in W3)
 FS_SRC_S = (ST("Build Dockerfile - generate sourcedeb", 5.0), ST("Run Dockerfile - sdeb", 9.0))
-FS_BIN_S = (
-    *(ST("Generate Dockerfile - binarydeb task", 2.0), ST("Build Dockerfile - task", 6.0)),
-    *(ST("Run Dockerfile - binarydeb task", 3.0), ST("Build Dockerfile - build binarydeb", 8.0)),
-    ST("Run Dockerfile - build binarydeb", 15.0),
-)
-PP_SRC_S = (*FS_SRC_S, ST("Upload Artifacts", 1.5), ST("Import Package", 2.5))
+S1, S2 = ST("binarydeb task", 5.0), ST("Build Dockerfile - task", 6.0)
+FS_BIN_S = (S1, S2, ST("Build Dockerfile - build binarydeb", 8.0), ST("Run Dockerfile", 15.0))
+PP_SRC_S = (*FS_SRC_S, ST("Upload artifacts", 1.5))
 PP_BIN_S = (*FS_BIN_S, ST("Upload Artifacts", 2.0), ST("Import Package", 3.0))
 
 
 def _done(jk: Any, job: str, dur: float = 10.0, s: tuple[ST, ...] = (), ok: bool = True) -> None:
     num = max(jk.builds.get(job, ()), default=0) + 1
-    jk.add_build(BuildRecord(job, num, "SUCCESS" if ok else "ABORTED", dur, sections=s))
+    jk.add_build(bc.BuildRecord(job, num, "SUCCESS" if ok else "ABORTED", dur, sections=s))
     jk.set_job_state(job, queued=False, running=False, last_build_number=num)
     jk.queue_items = [q for q in jk.queue_items if q.job_name != job]
 
@@ -53,17 +48,18 @@ def test_run_s1_ab_campaigns_followup_sweep_and_publish_metrics() -> None:
             _done(jk, fs_sync, 5.0)
         elif jk.jobs[pp_trig].queued:
             _done(jk, pp_trig, 60.0)
-            [_done(jk, j, 20.0, PP_SRC_S) for j in pp_src]
+            [_done(jk, j, 18.0, PP_SRC_S) for j in pp_src]
             [_done(jk, j, 45.0, PP_BIN_S) for j in pp_bins]
             (_done(jk, pp_imp, 2.0), _done(jk, pp_sync, 4.0))
 
-    ctx = DeadlineContext.from_timeout(300.0, FakeClock(on_sleep=_on_sleep))
+    ctx = bc.DeadlineContext.from_timeout(300.0, FakeClock(on_sleep=_on_sleep))
     jk, rj = FakeJenkinsAdapter(jobs=jobs), store.read_jsonl
     fs, pp = to.run_s1(ctx, jk, poll_seconds=5.0, artifact_store=store, output_fn=out.append)
     assert "jenkins.list_job_names" not in jk.events and sweeps == 2
+    assert jk.calls.count(("invoke_job", fs_trig, {"args": "--missing-only"})) == 2
+    assert ("invoke_job", pp_trig, None) in jk.calls and fs.duplicate_or_aborted_builds == 1
     assert (fs.succeeded_count, pp.succeeded_count, pp.duplicate_or_aborted_builds) == (13, 13, 0)
     assert (fs.total_builds_triggered, pp.total_builds_triggered) == (27, 26)
-    assert fs.duplicate_or_aborted_builds == 1
     assert (fs.mean_docker_build_1_seconds, fs.mean_compile_seconds) == approx((6.0, 15.0))
     assert (fs.mean_import_job_seconds, fs.mean_post_cleanup_publish_seconds) == approx((3.0, 6.0))
     assert (pp.mean_import_job_seconds, pp.mean_post_cleanup_publish_seconds) == approx((2.0, 4.5))
@@ -83,14 +79,13 @@ def test_monitor_s2_wave3_reboot_503_quiet_down_and_resume() -> None:
             _done(jk, CLEAN, 2.0)
         elif phase == "init" and jk.jobs[pp_trig].queued:
             jk.queue_items = [q for q in jk.queue_items if q.job_name != pp_trig]
-            jk.set_job_state(pp_trig, running=True, last_build_number=1)
             [_done(jk, j, 15.0) for j in (*pp_src, *pp_bins[:3])]
-            [jk.set_job_state(j, running=True, last_build_number=1) for j in WAVE_3]
+            [jk.set_job_state(j, running=True, last_build_number=1) for j in (pp_trig, *WAVE_3)]
             phase = "reboot"
         elif phase == "reboot":
             tick += 1
             if tick in (1, 2):
-                jk.error = JenkinsEndpointBlockedError("HTTP 503")
+                jk.error = bc.JenkinsEndpointBlockedError("HTTP 503")
             elif tick in (3, 4):
                 jk.error, jk.quieting_down = None, True
             else:
@@ -101,7 +96,7 @@ def test_monitor_s2_wave3_reboot_503_quiet_down_and_resume() -> None:
                 [_done(jk, j, 25.0) for j in pp_bins if j not in jk.builds]
                 (_done(jk, pp_sync, 4.0), _done(jk, pp_trig, 180.0))
 
-    ctx = DeadlineContext.from_timeout(600.0, FakeClock(on_sleep=_on_sleep))
+    ctx = bc.DeadlineContext.from_timeout(600.0, FakeClock(on_sleep=_on_sleep))
     jk, rj = FakeJenkinsAdapter(jobs=jobs), store.read_jsonl
     r = to.monitor_s2(ctx, jk, poll_seconds=10.0, artifact_store=store, output_fn=out.append)
     txt, snap = "\n".join(out), store.read_json("s2_pre_reboot_snapshot.json")
@@ -111,3 +106,13 @@ def test_monitor_s2_wave3_reboot_503_quiet_down_and_resume() -> None:
     assert surv == (3, 3, 13) and r.observed_start_quiet_mode is True and r.sync_succeeded is True
     assert (r.controller_downtime_seconds, r.quiet_down_seconds) == approx((20.0, 20.0))
     assert (len(rj("s2_reboot_results.jsonl")), len(rj("s2_builds.jsonl"))) == (1, 28)
+    jk2 = FakeJenkinsAdapter(jobs=jobs)
+    [_done(jk2, j, 15.0) for j in (*pp_src, *pp_bins[:3], pp_sync)]
+    [jk2.set_job_state(j, running=True, last_build_number=1) for j in (pp_trig, *WAVE_3)]
+    rest = (*WAVE_3, *(b for b in pp_bins if b not in jk2.builds), pp_sync, pp_trig)
+    ctx2 = bc.DeadlineContext.from_timeout(
+        120.0, FakeClock(on_sleep=lambda _s: [_done(jk2, j, 20.0) for j in rest])
+    )
+    r2 = to.monitor_s2(ctx2, jk2, trigger_wave=False, poll_seconds=5.0, output_fn=lambda _: None)
+    assert (r2.in_flight_survived, r2.queued_or_downstream_completed) == (3, 13)
+    assert r2.sync_succeeded is True and "jenkins.list_job_names" not in jk2.events
