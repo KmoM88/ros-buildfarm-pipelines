@@ -66,6 +66,7 @@ class FakeJenkinsAdapter(_RecordedFake):
     queue_items: list[adp.QueueItemInfo] = field(default_factory=list)
     quieting_down: bool = False
     allow_mutation: bool = True
+    inventory: adp.ControllerInventory | None = None
     error: Exception | None = None
     on_invoke: Callable[[str, dict[str, Any] | None], int | None] | None = None
     _next_qid: int = field(default=1, init=False)
@@ -129,6 +130,22 @@ class FakeJenkinsAdapter(_RecordedFake):
         self._rec("list_job_names")
         self._guard()
         return list(self.jobs)
+
+    def get_controller_inventory(self) -> adp.ControllerInventory:
+        self._rec("get_controller_inventory")
+        self._guard()
+        if self.inventory is not None:
+            return self.inventory
+        return adp.ControllerInventory(
+            version="2.580.1",
+            quieting_down=self.quieting_down,
+            views=("All",),
+            installed_plugins={},
+            label_executors={"buildagent": 2},
+            total_executors=2,
+            online_nodes=1,
+            total_nodes=1,
+        )
 
     def get_job_state(self, job_name: str) -> adp.JobState:
         self._rec("get_job_state", job_name, tag=job_name)

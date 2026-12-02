@@ -31,9 +31,9 @@ def test_guarded_requester_triple_readonly_layers_503_and_local_post(
 
     monkeypatch.setattr(socket, "socket", _forbid_socket)
 
-    for non_local in ("https://build.ros2.org", "https://build.test.ros2.org"):
+    for forbidden in ("https://build.ros2.org", "https://ci.ros2.org"):
         with pytest.raises(SafetyViolationError):
-            GuardedJenkinsRequester(non_local, allow_mutation=True)
+            GuardedJenkinsRequester(forbidden, allow_mutation=True)
     with pytest.raises(ValueError, match="username and password"):
         GuardedJenkinsRequester("https://build.ros2.org", username="only-user")
 

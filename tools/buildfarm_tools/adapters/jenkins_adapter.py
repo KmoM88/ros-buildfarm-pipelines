@@ -1,7 +1,7 @@
 """Triple-guarded jenkinsapi requester, Jenkins port, and JenkinsApiAdapter."""
 
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Final, Protocol, runtime_checkable
@@ -54,9 +54,22 @@ class QueueItemInfo:
     stuck: bool = False
 
 
+@dataclass(frozen=True)
+class ControllerInventory:
+    version: str | None
+    quieting_down: bool
+    views: tuple[str, ...]
+    installed_plugins: Mapping[str, str]
+    label_executors: Mapping[str, int]
+    total_executors: int
+    online_nodes: int
+    total_nodes: int
+
+
 @runtime_checkable
 class JenkinsPort(Protocol):
     def list_job_names(self) -> list[str]: ...
+    def get_controller_inventory(self) -> ControllerInventory: ...
     def get_job_state(self, job_name: str) -> JobState: ...
     def get_build_record(self, job_name: str, build_number: int) -> BuildRecord: ...
     def get_recent_build_numbers(self, job_name: str, limit: int | None = 10) -> list[int]: ...
@@ -167,6 +180,8 @@ class JenkinsApiAdapter:
         username: str | None = None,
         password: str | None = None,
         allow_mutation: bool = False,
+        allowed_mutation_prefixes: Sequence[str] = (),
+        allow_controller_admin: bool = False,
         timeout: float = 30,
         ssl_verify: bool = True,
         requester: GuardedJenkinsRequester | None = None,
@@ -182,6 +197,10 @@ class JenkinsApiAdapter:
             raise SafetyViolationError("Requester allow_mutation mismatch with JenkinsApiAdapter")
         clean_url = base_url.rstrip("/")
         self.base_url, self.allow_mutation = clean_url, allow_mutation
+        self.allowed_mutation_prefixes = tuple(
+            p.strip() for p in allowed_mutation_prefixes if isinstance(p, str) and p.strip()
+        )
+        self.allow_controller_admin = allow_controller_admin
         self.requester = requester or GuardedJenkinsRequester(
             clean_url,
             username=user,
@@ -227,7 +246,62 @@ class JenkinsApiAdapter:
 
     def list_job_names(self) -> list[str]:
         with self._guard():
-            return [str(j["name"]) for j in self._jenkins.poll().get("jobs", [])]
+            data = self._jenkins.get_data(f"{self.base_url}/api/python", tree="jobs[name]")
+            return [str(j["name"]) for j in data.get("jobs", []) if isinstance(j, Mapping)]
+
+    def get_controller_inventory(self) -> ControllerInventory:
+        with self._guard():
+            root_resp = self.requester.get_and_confirm_status(
+                f"{self.base_url}/api/python?tree=quietingDown"
+            )
+            version = root_resp.headers.get("X-Jenkins") or root_resp.headers.get("x-jenkins")
+            root = self._jenkins.get_data(
+                f"{self.base_url}/api/python", tree="quietingDown,views[name]"
+            )
+            views = tuple(
+                sorted(
+                    str(v["name"])
+                    for v in root.get("views", [])
+                    if isinstance(v, Mapping) and v.get("name")
+                )
+            )
+            pm = self._jenkins.get_data(
+                f"{self.base_url}/pluginManager/api/python",
+                tree="plugins[shortName,version,active,enabled]",
+            )
+            plugins = {
+                str(p["shortName"]): str(p.get("version") or "unknown")
+                for p in pm.get("plugins", [])
+                if isinstance(p, Mapping)
+                and p.get("shortName")
+                and (p.get("active", True) or p.get("enabled", True))
+            }
+            comp = self._jenkins.get_data(
+                f"{self.base_url}/computer/api/python",
+                tree="computer[offline,numExecutors,assignedLabels[name]]",
+            )
+            computers = [c for c in comp.get("computer", []) if isinstance(c, Mapping)]
+        online_nodes = total_exec = 0
+        label_execs: dict[str, int] = {}
+        for node in computers:
+            n_exec = int(node.get("numExecutors") or 0)
+            offline = bool(node.get("offline", False))
+            if not offline:
+                online_nodes += 1
+                total_exec += n_exec
+                for lbl in node.get("assignedLabels") or []:
+                    if isinstance(lbl, Mapping) and (lname := str(lbl.get("name") or "").strip()):
+                        label_execs[lname] = label_execs.get(lname, 0) + n_exec
+        return ControllerInventory(
+            version=str(version).strip() if version else None,
+            quieting_down=bool(root.get("quietingDown", False)),
+            views=views,
+            installed_plugins=plugins,
+            label_executors=label_execs,
+            total_executors=total_exec,
+            online_nodes=online_nodes,
+            total_nodes=len(computers),
+        )
 
     def get_job_state(self, job_name: str) -> JobState:
         tree = "name,color,buildable,disabled,inQueue,lastBuild[number,building]"
@@ -328,15 +402,30 @@ class JenkinsApiAdapter:
             return bool(self._jenkins.is_quieting_down)
 
     def quiet_down(self) -> None:
+        if (
+            SafetyPolicy.is_test_buildfarm_jenkins_url(self.base_url)
+            and not self.allow_controller_admin
+        ):
+            raise SafetyViolationError("quiet_down on test buildfarm requires explicit admin opt-in")
         with self._guard("quiet_down"):
             self._jenkins.quiet_down()
 
     def cancel_quiet_down(self) -> None:
+        if (
+            SafetyPolicy.is_test_buildfarm_jenkins_url(self.base_url)
+            and not self.allow_controller_admin
+        ):
+            raise SafetyViolationError(
+                "cancel_quiet_down on test buildfarm requires explicit admin opt-in"
+            )
         with self._guard("cancel_quiet_down"):
             self._jenkins.cancel_quiet_down()
 
     def invoke_job(self, job_name: str, params: Mapping[str, Any] | None = None) -> int | None:
         with self._guard("invoke_job"):
+            SafetyPolicy.validate_testfarm_job_mutation(
+                self.base_url, job_name, self.allowed_mutation_prefixes
+            )
             job = self._jenkins.get_job(job_name)
             job._data.setdefault("actions", [])
             job._data.setdefault("property", [])
@@ -345,16 +434,25 @@ class JenkinsApiAdapter:
 
     def delete_build(self, job_name: str, build_number: int) -> None:
         with self._guard("delete_build"):
+            SafetyPolicy.validate_testfarm_job_mutation(
+                self.base_url, job_name, self.allowed_mutation_prefixes
+            )
             self._jenkins.get_job(job_name).delete_build(build_number)
 
     def delete_job(self, job_name: str) -> None:
         with self._guard("delete_job"):
+            SafetyPolicy.validate_testfarm_job_mutation(
+                self.base_url, job_name, self.allowed_mutation_prefixes
+            )
             if not self._jenkins.has_job(job_name):
                 raise JenkinsOperationError(f"Unknown Jenkins job: {job_name}")
             self._jenkins.delete_job(job_name)
 
     def create_or_update_job(self, job_name: str, config_xml: str) -> None:
         with self._guard("create_or_update_job"):
+            SafetyPolicy.validate_testfarm_job_mutation(
+                self.base_url, job_name, self.allowed_mutation_prefixes
+            )
             root_tag = ET.fromstring(config_xml).tag
             if self._jenkins.has_job(job_name):
                 job = self._jenkins.get_job(job_name)

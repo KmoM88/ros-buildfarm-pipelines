@@ -1,12 +1,14 @@
 """Pure safety guardrails for Jenkins endpoints, buildfarm configs, and reprepro paths."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlparse
 
 from buildfarm_tools.core.errors import SafetyViolationError
 
 LOCAL_LAB_HOSTS: frozenset[str] = frozenset({"jenkins", "localhost", "127.0.0.1"})
+TEST_BUILDFARM_HOSTS: frozenset[str] = frozenset({"build.test.ros2.org"})
+MUTABLE_JENKINS_HOSTS: frozenset[str] = LOCAL_LAB_HOSTS | TEST_BUILDFARM_HOSTS
 
 
 def is_local_lab_jenkins_url(url: str) -> bool:
@@ -14,12 +16,36 @@ def is_local_lab_jenkins_url(url: str) -> bool:
     return bool(p and p.scheme in {"http", "https"} and p.hostname in LOCAL_LAB_HOSTS)
 
 
+def is_test_buildfarm_jenkins_url(url: str) -> bool:
+    p = urlparse(url) if isinstance(url, str) and url.strip() else None
+    return bool(p and p.scheme in {"http", "https"} and p.hostname in TEST_BUILDFARM_HOSTS)
+
+
 def validate_jenkins_url(url: str, *, allow_mutation: bool) -> None:
     p = urlparse(url) if isinstance(url, str) and url.strip() else None
     if not p or p.scheme not in {"http", "https"} or not p.hostname:
         raise SafetyViolationError(f"Invalid Jenkins URL: {url!r}")
-    if allow_mutation and p.hostname not in LOCAL_LAB_HOSTS:
-        raise SafetyViolationError(f"Mutations are forbidden on non-local Jenkins URL: {url!r}")
+    if allow_mutation and p.hostname not in MUTABLE_JENKINS_HOSTS:
+        raise SafetyViolationError(
+            f"Mutations are forbidden on Jenkins URL (strictly read-only): {url!r}"
+        )
+
+
+def validate_testfarm_job_mutation(
+    url: str, job_name: str, allowed_prefixes: Sequence[str] = ()
+) -> None:
+    if not is_test_buildfarm_jenkins_url(url):
+        return
+    clean_job = job_name.strip() if isinstance(job_name, str) else ""
+    prefixes = tuple(p.strip() for p in allowed_prefixes if isinstance(p, str) and p.strip())
+    if not clean_job or not prefixes:
+        raise SafetyViolationError(
+            "Test buildfarm mutations require a non-empty job_name and explicit allowed_prefixes"
+        )
+    if not any(clean_job.startswith(prefix) for prefix in prefixes):
+        raise SafetyViolationError(
+            f"Job {clean_job!r} on {url!r} is outside allowed PoC prefixes {prefixes!r}"
+        )
 
 
 def validate_buildfarm_configs(
@@ -55,7 +81,11 @@ def validate_reprepro_operation(path_or_arg: str) -> None:
 
 class SafetyPolicy:
     LOCAL_LAB_HOSTS: frozenset[str] = LOCAL_LAB_HOSTS
+    TEST_BUILDFARM_HOSTS: frozenset[str] = TEST_BUILDFARM_HOSTS
+    MUTABLE_JENKINS_HOSTS: frozenset[str] = MUTABLE_JENKINS_HOSTS
     is_local_lab_jenkins_url = staticmethod(is_local_lab_jenkins_url)
+    is_test_buildfarm_jenkins_url = staticmethod(is_test_buildfarm_jenkins_url)
     validate_jenkins_url = staticmethod(validate_jenkins_url)
+    validate_testfarm_job_mutation = staticmethod(validate_testfarm_job_mutation)
     validate_buildfarm_configs = staticmethod(validate_buildfarm_configs)
     validate_reprepro_operation = staticmethod(validate_reprepro_operation)

@@ -40,11 +40,23 @@ def test_deadline_context_and_core_contracts() -> None:
 
 def test_safety_policy_guards() -> None:
     core.SafetyPolicy.validate_jenkins_url("http://jenkins:8080", allow_mutation=True)
+    core.SafetyPolicy.validate_jenkins_url("https://build.test.ros2.org", allow_mutation=True)
     core.SafetyPolicy.validate_jenkins_url("https://build.ros2.org", allow_mutation=False)
-    urls = ("https://build.ros2.org", "https://build.test.ros2.org", "https://jenkins.evil.com", "")
-    for u in urls:
+    for u in ("https://build.ros2.org", "https://ci.ros2.org", "https://jenkins.evil.com", ""):
         with pytest.raises(core.SafetyViolationError):
             core.SafetyPolicy.validate_jenkins_url(u, allow_mutation=True)
+    core.SafetyPolicy.validate_testfarm_job_mutation(
+        "https://build.test.ros2.org", "Lbin_poc_pipe_uR64__rcutils", ("Lbin_poc_pipe_",)
+    )
+    for bad_job, bad_pfxs in (
+        ("Lbin_uR64__rcutils__ubuntu_resolute_amd64__binary", ("Lbin_poc_pipe_",)),
+        ("Lbin_poc_pipe_uR64__rcutils", ()),
+        ("", ("Lbin_poc_pipe_",)),
+    ):
+        with pytest.raises(core.SafetyViolationError):
+            core.SafetyPolicy.validate_testfarm_job_mutation(
+                "https://build.test.ros2.org", bad_job, bad_pfxs
+            )
     base = "/var/repos/ubuntu/building"
     core.SafetyPolicy.validate_reprepro_operation(base)
     core.SafetyPolicy.validate_reprepro_operation("checkpool")
