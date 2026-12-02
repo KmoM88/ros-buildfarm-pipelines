@@ -17,6 +17,7 @@ EXPECTED_BRANCHES = {
     "ros_buildfarm": "rossif/lyrical-pipelines-iter2",
     "ros_buildfarm_config": "rossif/lyrical-pipelines-iter1",
     "testfarm/cookbook-ros-buildfarm": "testfarm/lyrical-option1a-pipeline-orchestrator",
+    "testfarm/ros_buildfarm_config": "testfarm/lyrical-option1a-pipeline-orchestrator",
 }
 EXPECTED_PLUGINS = {
     "pipeline-build-step": "605.v00486e8f4b_3e",
