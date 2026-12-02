@@ -20,7 +20,7 @@ testfarm-ctl = "buildfarm_tools.cli.testfarm_ctl:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["buildfarm_tools*"]
+include = ["buildfarm_tools*", "testfarm_stage*"]
 
 [tool.pytest.ini_options]
 pythonpath = [".", "tests"]
