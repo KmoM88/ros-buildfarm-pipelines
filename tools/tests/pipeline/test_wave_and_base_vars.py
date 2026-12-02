@@ -45,20 +45,21 @@ def test_ros_release_wave_orchestrator_cps_safety_idempotency_and_zero_node() ->
 
     for token in (
         "DockerCommandBuilder.validateDockerMode",
+        "int jobTimeoutMinutes = (cfg.jobTimeoutMinutes ?: 20) as int",
         "List<String> completedJobs = []",
         "for (int w = 0; w < binaryWaves.size(); w++)",
         "for (int i = 0; i < rawJobs.size(); i++)",
         "Map<String, Closure> branches = [:]",
-        "branches[jobName] = createJobBranch(jobName, completedJobs)",
+        "branches[jobName] = createJobBranch(jobName, completedJobs, jobTimeoutMinutes)",
         "completedJobs.contains(jobName)",
-        "timeout(time: 20, unit: 'MINUTES')",
+        "timeout(time: jobTimeoutMinutes, unit: 'MINUTES')",
         "quietPeriod: 0",
         "propagate: false",
         "run.result == 'ABORTED'",
         "completedJobs.add(jobName)",
         "parallel(branches)",
-        "runParallelWave('SourceDeb Wave', sourceJobs, completedJobs)",
-        'runParallelWave("BinaryDeb Wave ${w}", waveJobs, completedJobs)',
+        "runParallelWave('SourceDeb Wave', sourceJobs, completedJobs, jobTimeoutMinutes)",
+        'runParallelWave("BinaryDeb Wave ${w}", waveJobs, completedJobs, jobTimeoutMinutes)',
         (
             "dockerMode == 'ament-base' && refreshAmentJob"
             " && refreshWaveRaw != null && w == (refreshWaveRaw as int)"
@@ -72,6 +73,8 @@ def test_ros_release_wave_orchestrator_cps_safety_idempotency_and_zero_node() ->
         "completedJobs.add(syncJobName)",
     ):
         assert token in src
+    assert src.count("timeout(time: jobTimeoutMinutes, unit: 'MINUTES')") == 2
+    assert "timeout(time: 20," not in src
     assert (
         src.index('runParallelWave("BinaryDeb Wave ${w}"')
         < src.index("stage('Refresh Ament Base Image')")
@@ -107,7 +110,7 @@ def test_ros_prepare_base_images_opt1_opt2_uid_network_and_prebaked_parity() -> 
         "ctx_ament_base",
         "FROM ${baseImage}",
         "ARG AMENT_REFRESH_TS=0",
-        r'echo \"ament_refresh_ts=\${AMENT_REFRESH_TS}\"',
+        r"echo \"ament_refresh_ts=\${AMENT_REFRESH_TS}\"",
         (
             "apt.py update-install -q -y ros-${distro}-ament-cmake"
             " ros-${distro}-ament-cmake-ros ros-${distro}-ros-workspace pkg-config"

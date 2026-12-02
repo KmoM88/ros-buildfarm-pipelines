@@ -45,23 +45,59 @@ def _extract_brace_block(text: str, marker: str) -> tuple[str, str, str]:
     raise AssertionError(f"Unclosed block for {marker}")
 
 
+def _assert_upload_modes_contract(
+    groovy_text: str, pre_node: str, node_body: str, artifact_dir: str, files_key: str
+) -> None:
+    stripped = _mask_comments_and_strings(groovy_text)
+    assert re.search(r"\.(each|collect|findAll)\s*[\(\{]", stripped) is None
+    assert "synchronized" not in stripped and "Matcher" not in groovy_text
+    for token in (
+        "String uploadMode = (cfg.uploadMode ?: 'sshagent') as String",
+        "if (!(uploadMode in ['sshagent', 'publish-over-ssh']))",
+        'throw new IllegalArgumentException("Unsupported uploadMode: ${uploadMode}")',
+        "if (uploadMode == 'sshagent' && !cfg.credentialId)",
+    ):
+        assert token in pre_node
+    assert pre_node.count("!cfg.credentialId") == 1
+
+    _, upload_stage, _ = _extract_brace_block(node_body, "stage('Upload Artifacts')")
+    _, retry_body, _ = _extract_brace_block(upload_stage, "retry(3)")
+    for token in (
+        "if (uploadMode == 'publish-over-ssh')",
+        f"cfg.{files_key}",
+        "echo '# BEGIN SECTION: Upload artifacts'",
+        "sshPublisher(",
+        "failOnError: true",
+        "continueOnError: false",
+        "sshPublisherDesc(",
+        "configName: (cfg.sshConfigName ?: 'repo') as String",
+        "sshTransfer(",
+        f"removePrefix: '{artifact_dir}'",
+        "remoteDirectory: remoteSubdir",
+        "patternSeparator: '[, ]+'",
+        "echo '# END SECTION'",
+        "sshagent(credentials: [cfg.credentialId as String])",
+        f"DockerCommandBuilder.buildRsyncUploadScript(cfg, remoteSubdir, '{artifact_dir}')",
+    ):
+        assert token in retry_body
+
+
 def test_ros_release_sourcedeb_durable_sh_budget_upload_and_executor_release() -> None:
     src = (VARS_DIR / "rosReleaseSourceDeb.groovy").read_text("utf-8")
     _assert_balanced_groovy(src)
     assert "import org.ros.buildfarm.DockerCommandBuilder" in src
     assert "def call(Map cfg = [:])" in src
     assert len(re.findall(r"\bsh\s*\(", src)) <= 3
-    assert "sshPublisher" not in src and "Matcher" not in src
     pre_node, node_body, post_node = _extract_brace_block(src, "node(nodeLabel)")
+    _assert_upload_modes_contract(src, pre_node, node_body, "sourcedeb", "sourcedebFiles")
     assert "for (int nodeAttempt = 0; nodeAttempt < 2; nodeAttempt++)" in pre_node
     for token in (
         "enteredNode = true",
         "DockerCommandBuilder.buildPrepareWorkspaceScript(cfg, false)",
         "DockerCommandBuilder.buildSourceDebScript(cfg, skipCleanup)",
-        "DockerCommandBuilder.buildRsyncUploadScript(cfg, remoteSubdir, 'sourcedeb')",
+        "sourcedeb/*.dsc",
+        "sourcedeb/*_source.changes",
         "cfg.gitSshCredentialId",
-        "retry(3)",
-        "sshagent(credentials:",
         "currentBuild.description = pkgVersion",
         "deleteDir()",
     ):
@@ -85,11 +121,11 @@ def test_ros_release_binarydeb_upstream_gate_sh_budget_and_sync_gating() -> None
     assert "import org.ros.buildfarm.DockerCommandBuilder" in bin_groovy
     assert "import org.ros.buildfarm.UpstreamVerifier" in bin_groovy
     assert len(re.findall(r"\bsh\s*\(", bin_groovy)) <= 4
-    assert "sshPublisher" not in bin_groovy and "Matcher" not in bin_groovy
     for mode in OrchestrationMode:
         assert f"'{mode.value}'" in bin_groovy
 
     pre_node, node_body, post_node = _extract_brace_block(bin_groovy, "node(nodeLabel)")
+    _assert_upload_modes_contract(bin_groovy, pre_node, node_body, "binarydeb", "binarydebFiles")
     assert "for (int nodeAttempt = 0; nodeAttempt < 2; nodeAttempt++)" in pre_node
     assert "UpstreamVerifier.verifyRecursiveUpstreams(currentBuild)" in pre_node
     assert "currentBuild.result = 'ABORTED'" in pre_node
@@ -104,9 +140,7 @@ def test_ros_release_binarydeb_upstream_gate_sh_budget_and_sync_gating() -> None
         "DockerCommandBuilder.buildPrepareWorkspaceScript(cfg, true)",
         "DockerCommandBuilder.buildBinaryTaskGenScript(cfg)",
         "DockerCommandBuilder.buildBinaryCompileScript(cfg, skipCleanup)",
-        "DockerCommandBuilder.buildRsyncUploadScript(cfg, remoteSubdir, 'binarydeb')",
-        "retry(3)",
-        "sshagent(credentials:",
+        "binarydeb/*.changes, binarydeb/*.deb, binarydeb/*.ddeb",
         "currentBuild.description = pkgVersion",
         "deleteDir()",
     ):
