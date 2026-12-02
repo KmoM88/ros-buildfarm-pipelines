@@ -1,4 +1,4 @@
-"""Contract tests for the testfarm ros_buildfarm_config submodule and lyrical poc_fs."""
+"""Contract tests for the testfarm ros_buildfarm_config submodule (poc_fs and poc_pipe)."""
 
 import subprocess
 from pathlib import Path
@@ -61,7 +61,8 @@ def test_testfarm_config_ancestry_and_index_yaml() -> None:
     assert idx["prerequisites"]["debian_repositories"] == EXPECTED_REPOS
     _assert_valid_pgp_keys(idx["prerequisites"]["debian_repository_keys"])
     assert idx["distributions"]["lyrical"]["release_builds"] == {
-        "poc_fs": "lyrical/release-poc-fs.yaml"
+        "poc_fs": "lyrical/release-poc-fs.yaml",
+        "poc_pipe": "lyrical/release-poc-pipe.yaml",
     }
 
 
@@ -93,3 +94,56 @@ def test_testfarm_config_lyrical_release_poc_fs() -> None:
     assert fs["target_repository"] == TEST_BUILDING_REPO
     assert fs["targets"] == {"ubuntu": {"resolute": {"amd64": None}}}
     assert fs["upload_credential_id"] == "jenkins-agent"
+
+
+def test_testfarm_config_lyrical_release_poc_pipe_and_parity() -> None:
+    cfg_dir = _config_dir()
+    fs = yaml.safe_load((cfg_dir / "lyrical/release-poc-fs.yaml").read_text(encoding="utf-8"))
+    raw_pipe = (cfg_dir / "lyrical/release-poc-pipe.yaml").read_text(encoding="utf-8")
+    assert all(tok not in raw_pipe for tok in FORBIDDEN_LOCAL_TOKENS)
+    pipe_data = yaml.safe_load(raw_pipe)
+    assert pipe_data["job_type"] == "pipeline"
+    assert pipe_data["pipeline_jobs"] is True
+    assert pipe_data["orchestration_mode"] == "wave-orchestrator"
+    assert pipe_data["docker_mode"] == "baseline"
+    assert pipe_data["upload_mode"] == "publish-over-ssh"
+    assert pipe_data["ssh_config_name"] == "repo"
+    assert pipe_data["pipeline_library_name"] == "ros-buildfarm-pipelines"
+    assert pipe_data["pipeline_library_version"] == "main"
+    assert "docker_base_image_override" not in pipe_data
+    assert "prebaked_base_image" not in pipe_data
+    shared_keys = (
+        "type",
+        "version",
+        "abi_incompatibility_assumed",
+        "skip_ignored_packages",
+        "isolate_by_build_name",
+        "disable_cron_triggers",
+        "build_environment_variables",
+        "jenkins_binary_job_priority",
+        "jenkins_binary_job_timeout",
+        "jenkins_source_job_priority",
+        "jenkins_source_job_timeout",
+        "notifications",
+        "package_dependency_behavior",
+        "ros_buildfarm_repository_url",
+        "ros_buildfarm_repository_version",
+        "slice_packages",
+        "sync",
+        "repositories",
+        "target_repository",
+        "targets",
+        "upload_credential_id",
+    )
+    for key in shared_keys:
+        assert pipe_data[key] == fs[key], f"Mismatch on shared key {key!r}"
+    pipeline_only_keys = {
+        "orchestration_mode",
+        "docker_mode",
+        "upload_mode",
+        "ssh_config_name",
+        "pipeline_library_name",
+        "pipeline_library_version",
+    }
+    assert set(pipe_data) - set(fs) == pipeline_only_keys
+    assert set(fs) - set(pipe_data) == set()
