@@ -113,3 +113,59 @@ def test_s1_s2_s3_s4_lifecycle_and_invariants() -> None:
     docker.anonymous_volumes = 1
     with pytest.raises(core.StorageIntegrityError):
         runner.run_s4(ctx)
+
+
+def test_iter2_prebaked_modes_and_mid_wave_ament_refresh_telemetry() -> None:
+    w_m = core.OrchestrationMode.WAVE_ORCHESTRATOR
+    for dm in (
+        core.DockerMode.BUILDKIT_APT_CACHE,
+        core.DockerMode.EPHEMERAL_RUN,
+        core.DockerMode.AMENT_BASE,
+    ):
+        bo = orch.ExperimentConfig(True, w_m, dm, package_names=SLICE).to_bootstrap_options()
+        assert bo.prebaked_base_image
+        assert bo.docker_base_image_override == orch.DEFAULT_BASE_OVERRIDE
+    assert not orch.ExperimentConfig(
+        True, w_m, core.DockerMode.SHARED_GENERATOR
+    ).to_bootstrap_options().prebaked_base_image
+
+    clock, jenkins = fakes.FakeClock(0.0), fakes.FakeJenkinsAdapter()
+    docker = fakes.FakeDockerAdapter(
+        free_disk_bytes=120 * 1024**3, anonymous_volumes=2, ephemeral_binarydeb_images=0
+    )
+    reprepro, store = fakes.FakeRepreproAdapter(), fakes.FakeArtifactStore()
+    secs = (
+        core.SectionTiming("install binarydeb build-depends", 6.0),
+        core.SectionTiming("Run Dockerfile - build binarydeb", 18.0),
+    )
+    util = (orch.SYNC_TESTING_JOB, orch.PREPARE_BASE_IMAGES_JOB, orch.PIPELINE_WAVE_JOB)
+    for j in (*SRC_JOBS, *BIN_JOBS, *util):
+        jenkins.create_or_update_job(j, "<flow-definition/>")
+
+    def _invoke(job: str, _p: Any) -> int:
+        n = max(jenkins.builds.get(job, ()), default=0) + 1
+        if job == orch.PREPARE_BASE_IMAGES_JOB:
+            jenkins.add_build(core.BuildRecord(job, n, "SUCCESS", 40.0 if n == 1 else 27.5, 10.0))
+        elif job == orch.PIPELINE_WAVE_JOB:
+            for s in SRC_JOBS:
+                jenkins.add_build(core.BuildRecord(s, 1, "SUCCESS", 5.0, 20.0))
+            _invoke(orch.PREPARE_BASE_IMAGES_JOB, {"ament_only": True})
+            for b in BIN_JOBS:
+                jenkins.add_build(core.BuildRecord(b, 1, "SUCCESS", 24.0, 30.0, "1.0-1", secs))
+            docker.anonymous_volumes = 4
+            reprepro.packages["building"] = reprepro.packages["testing"] = set(DEBS)
+        return 1
+
+    jenkins.on_invoke = _invoke
+    mgr = orch.StorageManager(jenkins, docker, reprepro, store)
+    runner = orch.ExperimentRunner(jenkins, docker, reprepro, mgr, store)
+    cfg = orch.ExperimentConfig(
+        True, w_m, core.DockerMode.AMENT_BASE, reconfigure=False, package_names=SLICE
+    )
+    res = runner.run_s1(core.DeadlineContext.from_timeout(300.0, clock=clock), cfg)
+    assert res.ament_refresh_seconds == pytest.approx(27.5)
+    assert res.mean_install_deps_seconds == pytest.approx(6.0)
+    assert (res.post_wave_anon_volumes, res.ephemeral_binarydeb_images) == (2, 0)
+    exported = [(r["job_name"], r["build_number"]) for r in store.read_jsonl(orch.BUILDS_ARTIFACT)]
+    assert (orch.PREPARE_BASE_IMAGES_JOB, 2) in exported
+    assert (orch.PREPARE_BASE_IMAGES_JOB, 1) not in exported

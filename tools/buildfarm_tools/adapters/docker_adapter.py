@@ -14,10 +14,12 @@ REPO_CONTAINER: Final[str] = "rosbf-repo"
 REGISTRY_CONTAINER: Final[str] = "rosbf-registry"
 REGISTRY_CONFIG_PATH: Final[str] = "/etc/docker/registry/config.yml"
 REGISTRY_REPOS_DIR: Final[str] = "/var/lib/registry/docker/registry/v2/repositories"
+AGENT_APT_CACHE_DIR: Final[str] = "/home/jenkins-agent/.cache/ros-buildfarm-apt"
 
 _IDENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LEAF_IMAGE_RE = re.compile(r"^(sourcedeb|binarydeb_task_generation|binarydeb_build)\.")
+_EPHEMERAL_BINARYDEB_RE = re.compile(r"^binarydeb(_|\.)")
 _ANON_VOLUME_RE = re.compile(r"^[0-9a-f]{64}$")
 _REPO_SEG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
@@ -79,6 +81,7 @@ class DockerPort(Protocol):
     def start_jenkins_service(self, ctx: DeadlineContext) -> None: ...
     def get_free_disk_bytes(self, ctx: DeadlineContext, container: str, path: str = "/") -> int: ...
     def count_agent_anonymous_volumes(self, ctx: DeadlineContext) -> int: ...
+    def count_agent_ephemeral_binarydeb_images(self, ctx: DeadlineContext) -> int: ...
 
 
 class ContainerDockerAdapter:
@@ -154,6 +157,7 @@ class ContainerDockerAdapter:
             sys_cmd = ["docker", "system", "prune", "--all", "--volumes", "--force"]
             self.exec_command(ctx, agent, sys_cmd)
             self.exec_command(ctx, agent, ["docker", "builder", "prune", "--all", "--force"])
+            self.exec_command(ctx, agent, ["rm", "-rf", "--", AGENT_APT_CACHE_DIR])
             return
         raise ValueError(f"Unsupported agent docker prune mode: {mode!r}")
 
@@ -192,3 +196,14 @@ class ContainerDockerAdapter:
     def count_agent_anonymous_volumes(self, ctx: DeadlineContext) -> int:
         proc = self.exec_command(ctx, self._agent_container, ["docker", "volume", "ls", "-q"])
         return sum(1 for line in proc.stdout.splitlines() if _ANON_VOLUME_RE.match(line.strip()))
+
+    def count_agent_ephemeral_binarydeb_images(self, ctx: DeadlineContext) -> int:
+        cmd = ["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"]
+        proc = self.exec_command(ctx, self._agent_container, cmd)
+        return sum(
+            1
+            for s in proc.stdout.splitlines()
+            if (ref := s.strip())
+            and _EPHEMERAL_BINARYDEB_RE.match(ref)
+            and not ref.endswith(":<none>")
+        )

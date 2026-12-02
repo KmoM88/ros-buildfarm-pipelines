@@ -97,6 +97,7 @@ def test_bootstrap_exact_convergence_order_and_rendered_config_archive(tmp_path:
     gpg = [secrets.gpg_public_key]
     assert r_idx["prerequisites"]["debian_repository_keys"] == r_rel["repositories"]["keys"] == gpg
     assert r_rel["pipeline_jobs"] is True and r_rel["prebaked_base_image"] is True
+    assert r_rel["ros_buildfarm_repository_version"] == "rossif/lyrical-pipelines-iter2"
     assert r_rel["orchestration_mode"] == w_m.value and r_rel["docker_mode"] == d_m.value
     assert r_rel["docker_base_image_override"] == "registry:5000/ros-buildfarm/base"
     base_a = [bf.DEFAULT_CONFIG_URL, "lyrical", "default"]
@@ -117,3 +118,15 @@ def test_reconfigure_jobs_skips_cinc_seeds_placeholder_and_clears_override(tmp_p
         assert seed.getnames() == [".keep"]
         r_rel = yaml.safe_load(cfg.extractfile("lyrical/release-build.yaml").read())  # type: ignore[union-attr]
     assert "docker_base_image_override" not in r_rel and r_rel["pipeline_jobs"] is False
+    assert r_rel["ros_buildfarm_repository_version"] == bf.DEFAULT_ROS_BUILDFARM_BRANCH
+
+    (tmp_path / ".git").write_text("gitdir: /virtual/main/.git/worktrees/wt\n", "utf-8")
+    with pytest.raises(FileNotFoundError, match="ros_buildfarm/setup.py"):
+        flow.reconfigure_jobs(core.DeadlineContext.from_timeout(60.0))
+    (tmp_path / "submodules/ros_buildfarm").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "submodules/ros_buildfarm/setup.py").write_text("from setuptools import setup\n")
+    (tmp_path / "submodules/ros_buildfarm_config/index.yaml").unlink()
+    with pytest.raises(FileNotFoundError, match="ros_buildfarm_config/index.yaml"):
+        flow.reconfigure_jobs(core.DeadlineContext.from_timeout(60.0))
+    _write_configs(tmp_path)
+    flow.reconfigure_jobs(core.DeadlineContext.from_timeout(60.0))
