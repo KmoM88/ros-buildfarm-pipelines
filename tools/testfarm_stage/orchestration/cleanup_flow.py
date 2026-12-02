@@ -2,48 +2,52 @@
 
 from collections.abc import Callable
 
-from buildfarm_tools.adapters.jenkins_adapter import JenkinsPort
-from buildfarm_tools.core.deadline import DeadlineContext
-from buildfarm_tools.core.errors import JenkinsOperationError, SafetyViolationError
-from buildfarm_tools.core.models import BuildRecord
-from testfarm_stage.adapters.view_manager import ViewManagerPort
-from testfarm_stage.core import naming_policy as np
-from testfarm_stage.core.models import TopologySelection
+from buildfarm_tools import adapters as ba
+from buildfarm_tools import core as bc
+from testfarm_stage import adapters as ta
+from testfarm_stage import core as tc
+
+
+def is_missing_job_error(exc: bc.JenkinsOperationError) -> bool:
+    resp = getattr(exc.__cause__, "response", None)
+    ok = exc.__cause__ is None or getattr(resp, "status_code", None) == 404
+    return not isinstance(exc, bc.JenkinsEndpointBlockedError) and ok
 
 
 def wait_for_poc_repo_jobs_idle(
-    ctx: DeadlineContext, jenkins: JenkinsPort, *, poll_seconds: float = 5.0
+    ctx: bc.DeadlineContext, jenkins: ba.JenkinsPort, *, poll_seconds: float = 5.0
 ) -> None:
     if poll_seconds <= 0:
         raise ValueError(f"poll_seconds must be > 0, got {poll_seconds}")
     while True:
         ctx.check()
         queued = {q.job_name for q in jenkins.get_queue_items()}
-        busy = any(job in queued for job in np.POC_REPO_MUTATION_JOBS)
-        for job in np.POC_REPO_MUTATION_JOBS:
+        busy = any(job in queued for job in tc.POC_REPO_MUTATION_JOBS)
+        for job in tc.POC_REPO_MUTATION_JOBS:
             try:
                 st = jenkins.get_job_state(job)
                 busy = busy or st.running or st.queued
-            except JenkinsOperationError:
-                continue
+            except bc.JenkinsOperationError as exc:
+                if not is_missing_job_error(exc):
+                    raise
         if not busy:
             return
         ctx.sleep(poll_seconds)
 
 
 def clean_slice_apt(
-    ctx: DeadlineContext,
-    jenkins: JenkinsPort,
+    ctx: bc.DeadlineContext,
+    jenkins: ba.JenkinsPort,
     *,
-    jenkins_url: str = np.CANONICAL_TESTFARM_JENKINS_URL,
+    jenkins_url: str = tc.CANONICAL_TESTFARM_JENKINS_URL,
     poll_seconds: float = 5.0,
     output_fn: Callable[[str], None] = print,
-) -> BuildRecord:
+) -> bc.BuildRecord:
     wait_for_poc_repo_jobs_idle(ctx, jenkins, poll_seconds=poll_seconds)
-    job = np.CLEAN_SLICE_JOB_NAME
+    job = tc.CLEAN_SLICE_JOB_NAME
     baseline = jenkins.get_job_state(job).last_build_number or 0
     (ctx.check(), jenkins.invoke_job(job))
-    output_fn(f"Triggered {job}: {np.format_job_url(jenkins_url, job)}")
+    output_fn(f"Triggered {job}: {tc.format_job_url(jenkins_url, job)}")
     while True:
         ctx.check()
         st = jenkins.get_job_state(job)
@@ -52,32 +56,32 @@ def clean_slice_apt(
             if record.status.upper() != "RUNNING":
                 break
         ctx.sleep(poll_seconds)
-    url = np.format_build_url(jenkins_url, job, record.build_number)
+    url = tc.format_build_url(jenkins_url, job, record.build_number)
     output_fn(f"Finished {job} #{record.build_number} ({record.status}): {url}")
     if record.status != "SUCCESS":
-        raise JenkinsOperationError(f"{job} #{record.build_number} failed ({record.status}): {url}")
+        raise bc.JenkinsOperationError(f"{job} #{record.build_number}: {record.status} ({url})")
     return record
 
 
 def teardown_poc_resources(
-    ctx: DeadlineContext,
-    jenkins: JenkinsPort,
-    view_manager: ViewManagerPort,
+    ctx: bc.DeadlineContext,
+    jenkins: ba.JenkinsPort,
+    view_manager: ta.ViewManagerPort,
     *,
-    topology: TopologySelection = TopologySelection.BOTH,
+    topology: tc.TopologySelection = tc.TopologySelection.BOTH,
     confirm: bool = False,
     output_fn: Callable[[str], None] = print,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     if confirm is not True:
-        raise SafetyViolationError("teardown_poc_resources requires confirm=True")
-    mode = TopologySelection(topology)
+        raise bc.SafetyViolationError("teardown_poc_resources requires confirm=True")
+    mode = tc.TopologySelection(topology)
     wait_for_poc_repo_jobs_idle(ctx, jenkins)
     live_j, live_v = set(jenkins.list_job_names()), set(view_manager.list_view_names())
-    exp_j = np.expected_poc_job_names(mode, include_clean_job=(mode is TopologySelection.BOTH))
+    exp_j = tc.expected_poc_job_names(mode, include_clean_job=(mode is tc.TopologySelection.BOTH))
     del_j = [j for j in exp_j if j in live_j]
-    del_v = [v for v in np.expected_poc_view_names(mode) if v in live_v]
-    if not (all(map(np.is_allowed_poc_job, del_j)) and all(map(np.is_allowed_poc_view, del_v))):
-        raise SafetyViolationError("Disallowed non-PoC resource in teardown set")
+    del_v = [v for v in tc.expected_poc_view_names(mode) if v in live_v]
+    if not (all(map(tc.is_allowed_poc_job, del_j)) and all(map(tc.is_allowed_poc_view, del_v))):
+        raise bc.SafetyViolationError("Disallowed non-PoC resource in teardown set")
     for j in del_j:
         (ctx.check(), jenkins.delete_job(j))
     for v in del_v:
