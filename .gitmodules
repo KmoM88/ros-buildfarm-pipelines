@@ -5,7 +5,7 @@
 [submodule "submodules/ros_buildfarm"]
 	path = submodules/ros_buildfarm
 	url = https://github.com/KmoM88/ros_buildfarm.git
-	branch = rossif/lyrical-pipelines-iter1
+	branch = rossif/lyrical-pipelines-iter2
 [submodule "submodules/ros_buildfarm_config"]
 	path = submodules/ros_buildfarm_config
 	url = https://github.com/KmoM88/ros_buildfarm_config.git

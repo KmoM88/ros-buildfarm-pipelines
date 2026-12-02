@@ -19,25 +19,29 @@ def _load_ros_buildfarm():
         sys.path.insert(0, str(ROSBF_DIR))
     import ros_buildfarm
     from ros_buildfarm import git, templates
-    from ros_buildfarm.config.release_build_file import ReleaseBuildFile
+    from ros_buildfarm.config.release_build_file import VALID_DOCKER_MODES, ReleaseBuildFile
+    from ros_buildfarm.wrapper import apt
 
-    return ros_buildfarm, git, templates, ReleaseBuildFile
+    return ros_buildfarm, git, templates, ReleaseBuildFile, VALID_DOCKER_MODES, apt
 
 
 def test_rosbf_pep440_version_and_repo_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
-    ros_buildfarm, git, _, _ = _load_ros_buildfarm()
-    assert ros_buildfarm.__version__ == "4.1.1+rossif.lyrical.pipelines.iter1"
+    ros_buildfarm, git, _, _, _, apt = _load_ros_buildfarm()
+    assert ros_buildfarm.__version__ == "4.1.1+rossif.lyrical.pipelines.iter2"
     assert "/" not in ros_buildfarm.__version__
+    assert git.FALLBACK_REPOSITORY_VERSION == "rossif/lyrical-pipelines-iter2"
     monkeypatch.setenv("ROS_BUILDFARM_REPOSITORY_URL", "git://repo/ros_buildfarm.git")
-    monkeypatch.setenv("ROS_BUILDFARM_REPOSITORY_VERSION", "rossif/lyrical-pipelines-iter1")
+    monkeypatch.setenv("ROS_BUILDFARM_REPOSITORY_VERSION", "rossif/lyrical-pipelines-iter2")
     assert git.get_repository() == (
         "git://repo/ros_buildfarm.git",
-        "rossif/lyrical-pipelines-iter1",
+        "rossif/lyrical-pipelines-iter2",
     )
+    with pytest.raises(ValueError, match="not implemented"):
+        apt.main(["bogus-subcommand"])
 
 
 def test_rosbf_release_build_file_matches_core_enums_without_asserts() -> None:
-    _, _, _, release_build_cls = _load_ros_buildfarm()
+    _, _, _, release_build_cls, valid_docker_modes, _ = _load_ros_buildfarm()
     src = (ROSBF_DIR / "ros_buildfarm/config/release_build_file.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     helper_asserts = [
@@ -48,9 +52,18 @@ def test_rosbf_release_build_file_matches_core_enums_without_asserts() -> None:
         if isinstance(n, ast.Assert)
     ]
     assert helper_asserts == []
+    assert valid_docker_modes == (
+        "baseline",
+        "shared-generator",
+        "shared-generator-and-base",
+        "buildkit-apt-cache",
+        "ephemeral-run",
+        "ament-base",
+    )
+    assert {d.value for d in DockerMode} <= set(valid_docker_modes)
 
     for orch in OrchestrationMode:
-        for dmode in DockerMode:
+        for dmode in valid_docker_modes:
             bf = release_build_cls(
                 "default",
                 {
@@ -61,18 +74,20 @@ def test_rosbf_release_build_file_matches_core_enums_without_asserts() -> None:
                     "upload_credential_id": "jenkins-agent",
                     "pipeline_jobs": True,
                     "orchestration_mode": orch.value,
-                    "docker_mode": dmode.value,
-                    "docker_base_image_override": "registry:5000/ros-buildfarm/binarydeb-base-lyrical-amd64",
+                    "docker_mode": dmode,
+                    "docker_base_image_override": (
+                        "registry:5000/ros-buildfarm/binarydeb-base-lyrical-amd64"
+                    ),
                     "prebaked_base_image": True,
                     "slice_packages": list(TIER_1A_PACKAGES),
                 },
             )
-            assert (bf.orchestration_mode, bf.docker_mode) == (orch.value, dmode.value)
+            assert (bf.orchestration_mode, bf.docker_mode) == (orch.value, dmode)
             assert bf.slice_packages == list(TIER_1A_PACKAGES)
 
 
 def test_rosbf_groovy_reconfigure_upstream_and_noble_dockerfile_hooks() -> None:
-    _, _, templates, _ = _load_ros_buildfarm()
+    _, _, templates, _, _, _ = _load_ros_buildfarm()
     reconf = templates.expand_template(
         "snippet/reconfigure_jobs.groovy.em",
         {"job_prefixes_and_names": {}, "dry_run": False, "expected_num_jobs": 1},
