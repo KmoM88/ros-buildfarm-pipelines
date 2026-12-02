@@ -17,6 +17,7 @@ def call(Map cfg = [:]) {
   List sourceJobs = (List) (cfg.sourceJobs ?: [])
   List binaryWaves = (List) (cfg.binaryWaves ?: [])
   int timeoutMinutes = (cfg.timeoutMinutes ?: 240) as int
+  int jobTimeoutMinutes = (cfg.jobTimeoutMinutes ?: 20) as int
   List<String> completedJobs = []
   List seedJobs = (List) (cfg.initialCompletedJobs ?: [])
   for (int i = 0; i < seedJobs.size(); i++) {
@@ -35,12 +36,12 @@ def call(Map cfg = [:]) {
 
   timeout(time: timeoutMinutes, unit: 'MINUTES') {
     if (!sourceJobs.isEmpty()) {
-      runParallelWave('SourceDeb Wave', sourceJobs, completedJobs)
+      runParallelWave('SourceDeb Wave', sourceJobs, completedJobs, jobTimeoutMinutes)
     }
     for (int w = 0; w < binaryWaves.size(); w++) {
       List waveJobs = (List) (binaryWaves[w] ?: [])
       if (!waveJobs.isEmpty()) {
-        runParallelWave("BinaryDeb Wave ${w}", waveJobs, completedJobs)
+        runParallelWave("BinaryDeb Wave ${w}", waveJobs, completedJobs, jobTimeoutMinutes)
       }
       if (dockerMode == 'ament-base' && refreshAmentJob && refreshWaveRaw != null && w == (refreshWaveRaw as int)) {
         stage('Refresh Ament Base Image') {
@@ -64,7 +65,7 @@ def call(Map cfg = [:]) {
   }
 }
 
-private void runParallelWave(String stageName, List rawJobs, List<String> completedJobs) {
+private void runParallelWave(String stageName, List rawJobs, List<String> completedJobs, int jobTimeoutMinutes) {
   Map<String, Closure> branches = [:]
   for (int i = 0; i < rawJobs.size(); i++) {
     String jobName = (rawJobs[i] ?: '') as String
@@ -75,7 +76,7 @@ private void runParallelWave(String stageName, List rawJobs, List<String> comple
       echo "Skipping already-completed job in ${stageName}: ${jobName}"
       continue
     }
-    branches[jobName] = createJobBranch(jobName, completedJobs)
+    branches[jobName] = createJobBranch(jobName, completedJobs, jobTimeoutMinutes)
   }
   stage(stageName) {
     if (branches.isEmpty()) {
@@ -86,7 +87,7 @@ private void runParallelWave(String stageName, List rawJobs, List<String> comple
   }
 }
 
-private Closure createJobBranch(String jobName, List<String> completedJobs) {
+private Closure createJobBranch(String jobName, List<String> completedJobs, int jobTimeoutMinutes) {
   return {
     if (completedJobs.contains(jobName)) {
       echo "Skipping already-completed job: ${jobName}"
@@ -95,7 +96,7 @@ private Closure createJobBranch(String jobName, List<String> completedJobs) {
         def run = null
         boolean triggeredOk = false
         try {
-          timeout(time: 20, unit: 'MINUTES') {
+          timeout(time: jobTimeoutMinutes, unit: 'MINUTES') {
             run = build(job: jobName, quietPeriod: 0, wait: true, propagate: false)
             triggeredOk = true
           }
@@ -109,7 +110,7 @@ private Closure createJobBranch(String jobName, List<String> completedJobs) {
         if (triggeredOk) {
           if (run.result == 'ABORTED') {
             echo "Retrying ${jobName} once after ABORTED status (controller SIGKILL queue recovery)"
-            timeout(time: 20, unit: 'MINUTES') {
+            timeout(time: jobTimeoutMinutes, unit: 'MINUTES') {
               build(job: jobName, quietPeriod: 0, wait: true, propagate: true)
             }
           } else if (run.result && run.result != 'SUCCESS') {

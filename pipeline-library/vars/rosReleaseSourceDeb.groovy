@@ -2,10 +2,19 @@ import org.ros.buildfarm.DockerCommandBuilder
 
 def call(Map cfg = [:]) {
   DockerCommandBuilder.validateDockerMode((cfg.dockerMode ?: 'baseline') as String)
+  String uploadMode = (cfg.uploadMode ?: 'sshagent') as String
+  if (!(uploadMode in ['sshagent', 'publish-over-ssh'])) {
+    throw new IllegalArgumentException("Unsupported uploadMode: ${uploadMode}")
+  }
   String debianPkgName = (cfg.debianPkgName ?: cfg.debianPackageName ?: '') as String
-  if (!cfg.pkgName || !debianPkgName || !cfg.osCodeName || !cfg.importPackageJobName || !cfg.credentialId) {
+  if (!cfg.pkgName || !debianPkgName || !cfg.osCodeName || !cfg.importPackageJobName) {
     throw new IllegalArgumentException(
-      'rosReleaseSourceDeb requires pkgName, debianPkgName, osCodeName, importPackageJobName, and credentialId'
+      'rosReleaseSourceDeb requires pkgName, debianPkgName, osCodeName, and importPackageJobName'
+    )
+  }
+  if (uploadMode == 'sshagent' && !cfg.credentialId) {
+    throw new IllegalArgumentException(
+      'rosReleaseSourceDeb requires credentialId when uploadMode is sshagent'
     )
   }
   boolean skipCleanup = (params?.skip_cleanup == true) || (params?.skip_cleanup?.toString() == 'true')
@@ -44,11 +53,34 @@ def call(Map cfg = [:]) {
         }
         stage('Upload Artifacts') {
           retry(3) {
-            sshagent(credentials: [cfg.credentialId as String]) {
-              sh(
-                label: 'Upload Artifacts',
-                script: DockerCommandBuilder.buildRsyncUploadScript(cfg, remoteSubdir, 'sourcedeb')
+            if (uploadMode == 'publish-over-ssh') {
+              String sourceGlob = cfg.sourcedebFiles ? (cfg.sourcedebFiles as List).join(', ') : 'sourcedeb/*.debian.tar.gz, sourcedeb/*.debian.tar.xz, sourcedeb/*.dsc, sourcedeb/*.orig.tar.gz, sourcedeb/*_source.buildinfo, sourcedeb/*_source.changes'
+              echo '# BEGIN SECTION: Upload artifacts'
+              sshPublisher(
+                failOnError: true,
+                continueOnError: false,
+                publishers: [
+                  sshPublisherDesc(
+                    configName: (cfg.sshConfigName ?: 'repo') as String,
+                    transfers: [
+                      sshTransfer(
+                        sourceFiles: sourceGlob,
+                        removePrefix: 'sourcedeb',
+                        remoteDirectory: remoteSubdir,
+                        patternSeparator: '[, ]+'
+                      )
+                    ]
+                  )
+                ]
               )
+              echo '# END SECTION'
+            } else {
+              sshagent(credentials: [cfg.credentialId as String]) {
+                sh(
+                  label: 'Upload Artifacts',
+                  script: DockerCommandBuilder.buildRsyncUploadScript(cfg, remoteSubdir, 'sourcedeb')
+                )
+              }
             }
           }
         }
