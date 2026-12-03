@@ -13,6 +13,7 @@ _HMS_PREFIX_RE = re.compile(r"^\s*\[?(\d{1,3}):([0-5]\d):([0-5]\d(?:\.\d+)?)\]?\
 _BEGIN_SECTION_RE = re.compile(r"^#\s*BEGIN SECTION:\s*(.+?)\s*$")
 _END_SECTION_RE = re.compile(r"^#\s*END SECTION\s*$")
 _PKG_VERSION_RE = re.compile(r"Package '[^']+' version:\s*(\S+)")
+_RESUMED_RE = re.compile(r"Resuming build(?:\s+at\s+.+?)?\s+after Jenkins restart")
 
 
 def _split_timestamp(
@@ -54,3 +55,7 @@ def extract_package_version(console_text: str) -> str | None:
         return None
     matches = _PKG_VERSION_RE.findall(_ANSI_RE.sub("", console_text))
     return matches[-1] if matches else None
+
+
+def has_resumed_after_restart(console_text: str) -> bool:
+    return bool(console_text and _RESUMED_RE.search(_ANSI_RE.sub("", console_text)))

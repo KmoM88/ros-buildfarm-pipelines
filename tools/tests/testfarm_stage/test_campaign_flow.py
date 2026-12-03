@@ -198,3 +198,62 @@ def test_single_topology_s1_and_poc_fs_s2_reboot_control() -> None:
         res.quiet_down_seconds == approx(10.0)
         and len(store2.read_jsonl("s2_reboot_results.jsonl")) == 1
     )
+
+
+def test_monitor_s2_poc_pipe_waits_for_agent_execution_and_timestamped_resume() -> None:
+    jobs = [*tc.expected_poc_job_names(tc.TopologySelection.POC_PIPE), NON_POC]
+    pp_src, pp_bins, pp_sync, pp_trig = jobs[:13], jobs[13:26], jobs[27], jobs[28]
+    phase, wait_ticks, reboot_ticks, out = "init", 0, 0, []
+
+    def _tick(_s: float) -> None:
+        nonlocal phase, wait_ticks, reboot_ticks
+        if jk.jobs[CLEAN].queued:
+            _done(jk, CLEAN, 2.0)
+        elif phase == "init" and jk.jobs[pp_trig].queued:
+            jk.queue_items = [q for q in jk.queue_items if q.job_name != pp_trig]
+            [_done(jk, j, 15.0) for j in (*pp_src, *pp_bins[:3])]
+            for j in WAVE_3:
+                jk.set_job_state(j, running=True, last_build_number=1)
+                jk.consoles[(j, 1)] = "Still waiting to schedule task\n"
+            jk.set_job_state(pp_trig, running=True, last_build_number=1)
+            phase = "queued_node"
+        elif phase == "queued_node":
+            wait_ticks += 1
+            assert ("restart_controller",) not in jk.calls
+            if wait_ticks >= 2:
+                for j in WAVE_3:
+                    jk.consoles[(j, 1)] = "Running on agent\n# BEGIN SECTION: Build Dockerfile\n"
+                phase = "reboot"
+        elif phase == "reboot":
+            reboot_ticks += 1
+            if reboot_ticks == 1:
+                jk.error = bc.JenkinsEndpointBlockedError("HTTP 503")
+            elif reboot_ticks == 2:
+                jk.error, jk.quieting_down = None, True
+            else:
+                jk.quieting_down, phase = False, "done"
+                for j in WAVE_3:
+                    jk.consoles[(j, 1)] += (
+                        "Resuming build at Thu Dec 03 07:05:20 PST 2026 after Jenkins restart\n"
+                    )
+                    _done(jk, j, 60.0)
+                [_done(jk, j, 25.0) for j in pp_bins if j not in jk.builds]
+                (_done(jk, pp_sync, 4.0), _done(jk, pp_trig, 180.0))
+
+    jk = FakeJenkinsAdapter(jobs=jobs)
+    res = to.monitor_s2(
+        bc.DeadlineContext.from_timeout(600.0, FakeClock(on_sleep=_tick)),
+        jk,
+        topology=tc.TopologySelection.POC_PIPE,
+        trigger_restart=True,
+        auto_cancel_quiet_down=True,
+        poll_seconds=10.0,
+        output_fn=out.append,
+    )
+    assert wait_ticks == 2 and ("restart_controller",) in jk.calls
+    assert any("executing inside durable-task on buildagent" in line for line in out)
+    assert (res.in_flight_survived, res.resumed_after_restart_count, res.sync_succeeded) == (
+        3,
+        3,
+        True,
+    )

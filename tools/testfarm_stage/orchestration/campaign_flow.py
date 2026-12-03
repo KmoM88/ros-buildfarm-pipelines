@@ -11,10 +11,19 @@ from testfarm_stage import core as tc
 from testfarm_stage.orchestration.cleanup_flow import clean_slice_apt
 
 RESUME_MARKER = "Resuming build after Jenkins restart"
+AGENT_EXEC_MARKER = "# BEGIN SECTION: Build Dockerfile"
 WAVE_3_PKGS = ("rcutils", "rmw_implementation_cmake", "rosidl_typesupport_interface")
 _PUB_KEYS = ("upload artifact", "import package", "import-package")
 _ok = lambda r: r.status.upper() == "SUCCESS"
 type StrSeq = Sequence[str]
+
+
+def _executing_on_agent(jk: adp.JenkinsPort, job: str, num: int) -> bool:
+    if num <= 0:
+        return False
+    with contextlib.suppress(bc.JenkinsOperationError):
+        return AGENT_EXEC_MARKER in jk.get_build_console(job, num)
+    return False
 
 
 def _poll_jobs(jk: adp.JenkinsPort, jobs: StrSeq) -> tuple[dict[str, adp.JobState], bool]:
@@ -200,15 +209,27 @@ def monitor_s2(
         tp = {"args": "--missing-only"} if mode is tc.TopologySelection.POC_FS else None
         (ctx.check(), jenkins.invoke_job(trig_j, params=tp))
         output_fn(f"Triggered {trig_j}: {tc.format_job_url(jenkins_url, trig_j)}")
+    wait_agent = mode is tc.TopologySelection.POC_PIPE and trigger_restart
+    ready_fn = lambda st: [
+        j
+        for j in targets
+        if st[j].running
+        and (not wait_agent or _executing_on_agent(jenkins, j, st[j].last_build_number or 0))
+    ]
     while True:
         ctx.check()
         states, busy = _poll_jobs(jenkins, all_j)
-        if any(states[j].running for j in targets):
-            if trigger_restart and sum(states[j].running for j in targets) < len(targets):
+        if ready := ready_fn(states):
+            if trigger_restart and len(ready) < len(targets):
                 ctx.sleep(poll_seconds)
                 st2, _ = _poll_jobs(jenkins, all_j)
-                if any(st2[j].running for j in targets):
-                    states = st2
+                if ready2 := ready_fn(st2):
+                    states, ready = st2, ready2
+            if wait_agent:
+                output_fn(
+                    f"Confirmed {len(ready)}/{len(targets)} {target_wave} build(s) "
+                    "executing inside durable-task on buildagent"
+                )
             break
         if (states[trig_j].last_build_number or 0) > base[trig_j] and not busy:
             raise bc.JenkinsOperationError(f"Wave settled before {target_wave} became active")
@@ -261,7 +282,7 @@ def monitor_s2(
             survived += int(_ok(r))
             with contextlib.suppress(bc.JenkinsOperationError):
                 c = "" if r.resumed_after_restart else jenkins.get_build_console(j, n)
-                resumed += int(r.resumed_after_restart or RESUME_MARKER in c)
+                resumed += int(r.resumed_after_restart or bc.has_resumed_after_restart(c))
     ok_b, sync_ok = _ok_count(jenkins, bin_j, base), _ok_count(jenkins, (sync_j,), base) >= 1
     tail = (survived, resumed, ok_b, down_s, obs_quiet, quiet_s, sync_ok)
     res = tc.RebootSurvivalResult(mode.value, target_wave, tuple(in_fl), *tail)

@@ -20,7 +20,11 @@ from buildfarm_tools.core.errors import (
     JenkinsOperationError,
     SafetyViolationError,
 )
-from buildfarm_tools.core.log_parser import extract_package_version, parse_console_sections
+from buildfarm_tools.core.log_parser import (
+    extract_package_version,
+    has_resumed_after_restart,
+    parse_console_sections,
+)
 from buildfarm_tools.core.models import BuildRecord, SectionTiming
 from buildfarm_tools.core.safety_policy import SafetyPolicy
 
@@ -398,7 +402,7 @@ class JenkinsApiAdapter:
             started_at_epoch=started,
             package_version=pkg_ver,
             sections=sections,
-            resumed_after_restart=("Resuming build after Jenkins restart" in console),
+            resumed_after_restart=has_resumed_after_restart(console),
         )
 
     def get_queue_items(self) -> list[QueueItemInfo]:
