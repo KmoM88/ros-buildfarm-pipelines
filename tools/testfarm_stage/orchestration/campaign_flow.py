@@ -87,21 +87,23 @@ def _summarize_wave(
     ws = bc.summarize_wave(
         [r for r in bin_recs if _ok(r)] or bin_recs, mode.value, bc.DockerMode.BASELINE
     )
+    imp_d = [max(0.0, r.duration_seconds) for r in recs if r.job_name == imp_j]
+    avg = lambda v: float(fmean(v)) if v else 0.0
+    avg_imp = avg(imp_d)
     pub_d: list[float] = []
     for r in [r for r in pkg_recs if _ok(r)] or pkg_recs:
         low_s = [(s.name.lower(), max(0.0, s.duration_seconds)) for s in r.sections]
         pub = [d for n, d in low_s if any(k in n for k in _PUB_KEYS)]
         non_pub = sum(d for n, d in low_s if not any(k in n for k in _PUB_KEYS))
         has_imp = any("import" in n for n, _ in low_s)
-        pub_d.append(sum(pub) if (pub and has_imp) else max(sum(pub), r.duration_seconds - non_pub))
-    imp_d = [max(0.0, r.duration_seconds) for r in recs if r.job_name == imp_j]
-    ok_b, avg = (
-        sum(any(map(_ok, by_j[j])) for j in bin_j),
-        (lambda v: float(fmean(v)) if v else 0.0),
-    )
+        if pub:
+            pub_d.append(sum(pub) if has_imp else sum(pub) + avg_imp)
+        else:
+            pub_d.append(max(0.0, r.duration_seconds - non_pub))
+    ok_b = sum(any(map(_ok, by_j[j])) for j in bin_j)
     m1 = (ws.mean_docker_build_1_seconds, ws.mean_task_gen_seconds, ws.mean_docker_build_2_seconds)
     head = (f"s1-{mode.value}", mode.value, len(bin_j), ok_b, len(pkg_recs), dup, wall_s)
-    return tc.StageWaveSummary(*head, *m1, ws.mean_compile_seconds, avg(imp_d), avg(pub_d))
+    return tc.StageWaveSummary(*head, *m1, ws.mean_compile_seconds, avg_imp, avg(pub_d))
 
 
 def _run_campaign(
@@ -173,6 +175,8 @@ def monitor_s2(
     target_wave: str = "binary-wave-3",
     trigger_wave: bool = True,
     clean_before_trigger: bool = True,
+    trigger_restart: bool = False,
+    auto_cancel_quiet_down: bool = False,
     jenkins_url: str = tc.CANONICAL_TESTFARM_JENKINS_URL,
     poll_seconds: float = 10.0,
     artifact_store: adp.ArtifactStorePort | None = None,
@@ -200,6 +204,11 @@ def monitor_s2(
         ctx.check()
         states, busy = _poll_jobs(jenkins, all_j)
         if any(states[j].running for j in targets):
+            if trigger_restart and sum(states[j].running for j in targets) < len(targets):
+                ctx.sleep(poll_seconds)
+                st2, _ = _poll_jobs(jenkins, all_j)
+                if any(st2[j].running for j in targets):
+                    states = st2
             break
         if (states[trig_j].last_build_number or 0) > base[trig_j] and not busy:
             raise bc.JenkinsOperationError(f"Wave settled before {target_wave} became active")
@@ -207,10 +216,14 @@ def monitor_s2(
     in_fl = {j: states[j].last_build_number or base[j] + 1 for j in pkg_j if states[j].running}
     urls = {j: tc.format_build_url(jenkins_url, j, n) for j, n in in_fl.items()}
     [output_fn(f"In-flight ({target_wave}) {j}: {u}") for j, u in urls.items()]
-    output_fn(f"READY FOR COORDINATED JENKINS RESTART ({len(in_fl)} builds in-flight)")
     snap = {"topology": mode.value, "wave": target_wave, "in_flight": in_fl, "urls": urls}
     (artifact_store.write_json("s2_pre_reboot_snapshot.json", snap) if artifact_store else None)
-    down_s, quiet_s, obs_quiet = 0.0, 0.0, False
+    if trigger_restart:
+        output_fn(f"Triggering Jenkins /restart via jenkinsapi ({len(in_fl)} builds in-flight)...")
+        jenkins.restart_controller()
+    else:
+        output_fn(f"READY FOR COORDINATED JENKINS RESTART ({len(in_fl)} builds in-flight)")
+    down_s, quiet_s, obs_quiet, idle_streak = 0.0, 0.0, False, 0
     dt = lambda t: (ctx.sleep(poll_seconds), max(0.0, ctx.clock.monotonic() - t))[1]
     while True:
         ctx.check()
@@ -219,11 +232,26 @@ def monitor_s2(
         except (bc.JenkinsEndpointBlockedError, bc.JenkinsOperationError, OSError) as exc:
             output_fn(f"Controller unreachable during S2 reboot ({exc}); backing off...")
             down_s += dt(ctx.clock.monotonic())
+            idle_streak = 0
             continue
         obs_quiet = obs_quiet or quieting
+        if quieting and auto_cancel_quiet_down:
+            quiet_s += dt(ctx.clock.monotonic())
+            output_fn("Detected 03-start-quiet mode; cancelling quiet-down via jenkinsapi...")
+            with contextlib.suppress(
+                bc.JenkinsEndpointBlockedError, bc.JenkinsOperationError, OSError
+            ):
+                jenkins.cancel_quiet_down()
+            idle_streak = 0
+            continue
         trig_ok = (states[trig_j].last_build_number or 0) > base[trig_j] or not trigger_wave
-        if not quieting and trig_ok and not busy:
-            break
+        restarted = (not trigger_restart) or down_s > 0.0 or obs_quiet
+        if not quieting and restarted and trig_ok and not busy:
+            idle_streak += 1
+            if idle_streak >= (2 if trigger_restart else 1):
+                break
+        else:
+            idle_streak = 0
         quiet_s += dt(ctx.clock.monotonic()) * quieting
     ctx.check()
     recs = [r for j in all_j for r in _new_recs(jenkins, j, base[j])]

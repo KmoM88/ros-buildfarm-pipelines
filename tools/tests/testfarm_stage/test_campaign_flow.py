@@ -62,7 +62,7 @@ def test_run_s1_ab_campaigns_followup_sweep_and_publish_metrics() -> None:
     assert (fs.total_builds_triggered, pp.total_builds_triggered) == (27, 26)
     assert (fs.mean_docker_build_1_seconds, fs.mean_compile_seconds) == approx((6.0, 15.0))
     assert (fs.mean_import_job_seconds, fs.mean_post_cleanup_publish_seconds) == approx((3.0, 6.0))
-    assert (pp.mean_import_job_seconds, pp.mean_post_cleanup_publish_seconds) == approx((2.0, 4.5))
+    assert (pp.mean_import_job_seconds, pp.mean_post_cleanup_publish_seconds) == approx((2.0, 4.25))
     txt = "\n".join(out)
     assert "https://build.test.ros2.org/view/Lsrc_poc_fs_uR/" in txt and f"{pp_trig}/1/" in txt
     assert (len(rj("s1_waves.jsonl")), len(rj("s1_builds.jsonl"))) == (2, 61)
@@ -172,11 +172,14 @@ def test_single_topology_s1_and_poc_fs_s2_reboot_control() -> None:
         bc.DeadlineContext.from_timeout(300.0, FakeClock(on_sleep=_s2_tick)),
         jk2,
         topology=tc.TopologySelection.POC_FS,
+        trigger_restart=True,
+        auto_cancel_quiet_down=True,
         poll_seconds=10.0,
         artifact_store=store2,
         output_fn=lambda _: None,
     )
     assert ("invoke_job", fs_trig, {"args": "--missing-only"}) in jk2.calls
+    assert ("restart_controller",) in jk2.calls and ("cancel_quiet_down",) in jk2.calls
     assert (res.topology, res.in_flight_survived, res.resumed_after_restart_count) == (
         "poc_fs",
         0,

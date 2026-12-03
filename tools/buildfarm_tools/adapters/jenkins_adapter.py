@@ -79,6 +79,7 @@ class JenkinsPort(Protocol):
     def is_quieting_down(self) -> bool: ...
     def quiet_down(self) -> None: ...
     def cancel_quiet_down(self) -> None: ...
+    def restart_controller(self) -> None: ...
     def invoke_job(self, job_name: str, params: Mapping[str, Any] | None = None) -> int | None: ...
     def delete_build(self, job_name: str, build_number: int) -> None: ...
     def delete_job(self, job_name: str) -> None: ...
@@ -446,6 +447,23 @@ class JenkinsApiAdapter:
             )
         with self._guard("cancel_quiet_down"):
             self._jenkins.cancel_quiet_down()
+
+    def restart_controller(self) -> None:
+        SafetyPolicy.validate_jenkins_url(self.base_url, allow_mutation=True)
+        if (
+            SafetyPolicy.is_test_buildfarm_jenkins_url(self.base_url)
+            and not self.allow_controller_admin
+        ):
+            raise SafetyViolationError(
+                "restart_controller on test buildfarm requires explicit admin opt-in"
+            )
+        with self._guard("restart_controller"):
+            try:
+                self.requester.post_and_confirm_status(
+                    f"{self.base_url}/restart", data="", valid=[200, 302, 502, 503]
+                )
+            except (JenkinsEndpointBlockedError, OSError):
+                return
 
     def invoke_job(self, job_name: str, params: Mapping[str, Any] | None = None) -> int | None:
         with self._guard("invoke_job"):

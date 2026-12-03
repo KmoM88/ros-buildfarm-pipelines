@@ -210,6 +210,10 @@ class FakeJenkinsAdapter(_RecordedFake):
         self._guard("cancel_quiet_down")
         self.quieting_down = False
 
+    def restart_controller(self) -> None:
+        self._rec("restart_controller")
+        self._guard("restart_controller")
+
     def invoke_job(self, job_name: str, params: Mapping[str, Any] | None = None) -> int | None:
         p = dict(params) if params is not None else None
         self._rec("invoke_job", job_name, p, tag=job_name)

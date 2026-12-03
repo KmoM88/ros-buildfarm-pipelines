@@ -50,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     ss2 = sub.add_parser("monitor-s2")
     ss2.add_argument("--topology", choices=("poc_fs", "poc_pipe"), default="poc_pipe")
     ss2.add_argument("--target-wave", choices=_WAVES, default="binary-wave-3")
-    for flg in ("--no-trigger", "--no-clean"):
+    for flg in ("--no-trigger", "--no-clean", "--trigger-restart", "--auto-cancel-quiet-down"):
         ss2.add_argument(flg, action="store_true")
     ss2.add_argument("--poll-seconds", type=float, default=10.0)
     sub.add_parser("report").add_argument(
@@ -105,8 +105,13 @@ def main(
         emit(f"ERROR: {'teardown requires --confirm' if need_c else 'Missing credentials'}")
         return 2
     pfxs = np.ALLOWED_TESTFARM_JOB_PREFIXES if allow_mut else ()
+    admin_opt = bool(getattr(args, "trigger_restart", False)) or bool(
+        getattr(args, "auto_cancel_quiet_down", False)
+    )
     a_kw: dict[str, Any] = {"username": user, "password": tok, "allow_mutation": allow_mut}
     a_kw |= {"timeout": min(60.0, ctx.remaining_seconds()), "redactor": redactor}
+    if admin_opt:
+        a_kw["allow_controller_admin"] = True
     jk = adapter_cls(url, allowed_mutation_prefixes=pfxs, **a_kw)
     pf_kw: dict[str, Any] = {"jenkins_url": url, "artifact_store": store}
     if cmd == "preflight":
@@ -131,6 +136,8 @@ def main(
             "topology": topo,
             "target_wave": args.target_wave,
             "trigger_wave": not args.no_trigger,
+            "trigger_restart": bool(args.trigger_restart),
+            "auto_cancel_quiet_down": bool(args.auto_cancel_quiet_down),
         }
         cln = not args.no_clean
         orch.monitor_s2(ctx, jk, clean_before_trigger=cln, poll_seconds=poll_s, **s2_kw, **io_kw)

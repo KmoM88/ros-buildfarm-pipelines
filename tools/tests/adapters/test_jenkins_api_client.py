@@ -67,8 +67,9 @@ def _make_env(base: str, *, allow_mutation: bool = False) -> tuple[adp.JenkinsAp
             n, acts = path.split("/")[2], [{"parameterDefinitions": [{}]}]
             b = [{"number": i, "url": f"{jurl}/{n}/{i}/"} for i in sorted({8, 9} | builds)]
             return _jr(url=f"{jurl}/{n}/", disabled=False, actions=acts, builds=b, lastBuild=b[-1])
-        if path in ("/quietDown", "/cancelQuietDown"):
-            quieting = path == "/quietDown"
+        if path in ("/quietDown", "/cancelQuietDown", "/restart"):
+            if path != "/restart":
+                quieting = path == "/quietDown"
             return _resp()
         if path == "/createItem":
             configs[kw["params"]["name"]] = xml
@@ -124,7 +125,12 @@ def test_jenkins_api_adapter_readonly_and_lab_mutations(monkeypatch: pytest.Monk
     ) in ro_params
     with pytest.raises(err.JenkinsEndpointBlockedError):
         ro.get_job_state("blocked")
-    ro_ops = (ro.quiet_down, ro.cancel_quiet_down, lambda: ro.invoke_job("fs"))
+    ro_ops = (
+        ro.quiet_down,
+        ro.cancel_quiet_down,
+        ro.restart_controller,
+        lambda: ro.invoke_job("fs"),
+    )
     ro_ops2 = (lambda: ro.delete_build("fs", 3), lambda: ro.delete_job("fs"))
     for op in (*ro_ops, *ro_ops2, lambda: ro.create_or_update_job("fs", "<project/>")):
         with pytest.raises(err.SafetyViolationError):
@@ -136,6 +142,11 @@ def test_jenkins_api_adapter_readonly_and_lab_mutations(monkeypatch: pytest.Monk
         adp.JenkinsApiAdapter(lurl, requester=rw_req)
     assert (lab.quiet_down(), lab.is_quieting_down()) == (None, True)
     assert (lab.cancel_quiet_down(), lab.is_quieting_down()) == (None, False)
+    lab.restart_controller()
+    assert ("POST", "/restart") in events
+    tf_no_admin, _ = _make_env("https://build.test.ros2.org", allow_mutation=True)
+    with pytest.raises(err.SafetyViolationError, match="explicit admin opt-in"):
+        tf_no_admin.restart_controller()
     events.clear()
     lab.create_or_update_job("pkg", "<project><description>v1</description></project>")
     lab.create_or_update_job("pkg", "<project><description>v2</description></project>")
